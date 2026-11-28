@@ -274,3 +274,8 @@ The development of this flight simulator has been assisted by Claude Opus 5.5
 The source code is released under the [MIT licence](LICENSE).
 Map, terrain, imagery, airport and weather data are not part of the repository;
 they are downloaded at runtime and stay under their own licences (see Data sources).
+
+The screenshots in `docs/images/` are not MIT: they show Sentinel-2 cloudless
+imagery and OpenStreetMap data, so they are licensed CC BY-NC-SA 4.0
+(imagery © EOX IT Services, contains modified Copernicus Sentinel data;
+map data © OpenStreetMap contributors, ODbL).
