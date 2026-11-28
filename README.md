@@ -1,5 +1,7 @@
 # Ada Flight Simulator
 
+*Developed with the assistance of Claude Opus 5.5 (Anthropic).*
+
 ![F-16 over the Øresund Bridge](docs/images/bridge.jpg)
 
 A flight simulator written in Ada with GtkAda and OpenGL, built on real-world
