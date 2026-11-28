@@ -42,6 +42,11 @@ package Shaders is
    procedure Set (Program : GLuint; Name : String; X, Y, Z, W : Float);
    procedure Set_Int (Program : GLuint; Name : String; V : Integer);
 
+   --  by location (look it up once with Loc): for uniforms set many times per frame
+   procedure Set (Location : GLint; M : Math3D.Mat4);
+   procedure Set (Location : GLint; V : Float);
+   procedure Set (Location : GLint; X, Y, Z : Float);
+
    --  Shared GLSL snippet: fog + haze colour, used by every world shader.
    --  Requires uniforms u_fog_color (vec3), u_fog_dist (float).
    Fog_GLSL : constant String :=

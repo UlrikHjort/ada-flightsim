@@ -126,6 +126,14 @@ run on the lower deck, inside the open steel truss, every 25, 10 or 5
 minutes (low, medium, high). Head and tail lights and lit train windows show
 at night.
 
+### Cars on the roads
+
+Cars, vans, lorries and buses drive on the OpenStreetMap roads around you,
+anywhere on Earth: busy motorways, quieter side streets, one-way streets in
+their direction, on the right. They keep their distance to the car ahead. At
+night their head and tail lights fill the roads. Tunnels and road bridges are
+left out for now.
+
 ### Ships and ferries
 
 * Car ferries on the real ferry routes from OpenStreetMap, anywhere on Earth:
@@ -267,6 +275,7 @@ src/
   capture.*, cap_shim.c     PNG screenshots, MP4 recording through ffmpeg
   net.*, net_shim.c, image_io.*, gtk_extras.*
 data/aircraft/   aircraft definitions (c172.acf, f16.acf)
+data/sea/        shipping lanes (hand-made)
 tools/fetch_osm.py   builds cache/scenery/<region>.osf from Overpass (--bridges-only on
                      first run; without it also buildings and airport ways for --no-osm)
 tests/               headless tests: flight models, METAR, vector tiles, navigation, elevation, clouds, advent dates

@@ -106,6 +106,21 @@ package body Shaders is
       Uniform_Matrix_4fv (Loc (Program, Name), 1, GL_FALSE, M'Address);
    end Set;
 
+   procedure Set (Location : GLint; M : Math3D.Mat4) is
+   begin
+      Uniform_Matrix_4fv (Location, 1, GL_FALSE, M'Address);
+   end Set;
+
+   procedure Set (Location : GLint; V : Float) is
+   begin
+      Uniform_1f (Location, GLfloat (V));
+   end Set;
+
+   procedure Set (Location : GLint; X, Y, Z : Float) is
+   begin
+      Uniform_3f (Location, GLfloat (X), GLfloat (Y), GLfloat (Z));
+   end Set;
+
    procedure Set (Program : GLuint; Name : String; V : Float) is
    begin
       Uniform_1f (Loc (Program, Name), GLfloat (V));

@@ -51,6 +51,8 @@ package Scenery is
    procedure Begin_Lit (Model : Mat4);      --  lit (pos, normal, colour) meshes
    --  colour for vertices painted magenta (1, 0, 1), after Begin_Lit
    procedure Set_Tint (C : Vec3);
+   --  after Begin_Lit: next object (cheaper than another Begin_Lit)
+   procedure Set_Lit_Model (Model : Mat4);
    --  Light points: a1 = (size, kind, blink).  blink 0 steady, 1 slow, 2 strobe, 3 beacon.
    --  kind 1: normal (dimmed by day),
    --  2: always bright (afterburner), 0.5: only at night (street lights),

@@ -46,6 +46,8 @@ with Net;
 with Image_IO;               use Image_IO;
 with MVT;                    use MVT;
 with Triangulate;            use Triangulate;
+with Movers;
+with Activity;
 
 package body Vector_Tiles is
 
@@ -63,6 +65,15 @@ package body Vector_Tiles is
    ------------------------------------------------------------------
    package Float_Vectors renames Meshes.Float_Vectors;
 
+   --  a road piece for the moving cars (tile-local points, every <= 25 m, on the ground)
+   type Road_Piece is record
+      Speed_Kmh, Spacing_M : Real;
+      Oneway   : Integer;              --  1 forward only, -1 backward only, 0 both ways
+      Big      : Boolean;              --  motorway / trunk: a second (overtaking) lane
+      Pts      : Movers.Point_Vectors.Vector;
+   end record;
+   package Road_Vectors is new Ada.Containers.Vectors (Positive, Road_Piece);
+
    type Tile_Data is record
       Id        : Tile_Id;
       Center    : Vec3;            --  ECEF
@@ -70,6 +81,7 @@ package body Vector_Tiles is
       Buildings, Water, Decals, Lights : Builder;
       Conifers, Broadleaf : Float_Vectors.Vector;   --  instances: x y z height
       Conifer_P, Broad_P  : Meshes.Float_Array_Access;   --  packed copies (worker)
+      Roads     : Road_Vectors.Vector;
    end record;
    type Tile_Data_Access is access Tile_Data;
    procedure Free is new Ada.Unchecked_Deallocation (Tile_Data, Tile_Data_Access);
@@ -523,6 +535,64 @@ package body Vector_Tiles is
          end loop;
       end Add_Road_Lights;
 
+      --  road pieces inside this tile for the moving cars
+      procedure Add_Road_Lane (F : Feature; Line : Point_Vectors.Vector) is
+         E     : constant Real := F.Extent;
+         Class : constant String := Get (F, "class");
+         Piece : Road_Piece;
+         procedure Flush is
+         begin
+            if Piece.Pts.Length >= 2 then
+               R.Roads.Append (Piece);
+            end if;
+            Piece.Pts.Clear;
+         end Flush;
+         procedure Add_Point (Px, Py : Real) is
+            La, Lo : Real;
+         begin
+            LatLon (Px, Py, E, La, Lo);
+            Piece.Pts.Append (Local (La, Lo, Ground (La, Lo) + 0.05));
+         end Add_Point;
+      begin
+         if Get (F, "brunnel") in "tunnel" | "bridge" then
+            return;     --  cars would be underground, or on the ground under the bridge
+         end if;
+         Piece.Speed_Kmh := (if Class = "motorway" then 110.0 elsif Class = "trunk" then 90.0
+                             elsif Class = "primary" then 70.0 elsif Class = "secondary" then 60.0
+                             elsif Class = "tertiary" then 50.0 else 35.0);
+         Piece.Spacing_M := (if Class = "motorway" then 160.0 elsif Class = "trunk" then 220.0
+                             elsif Class = "primary" then 320.0 elsif Class = "secondary" then 600.0
+                             elsif Class = "tertiary" then 1_100.0 else 3_000.0);
+         Piece.Oneway := Integer (Get_Num (F, "oneway", 0.0));
+         Piece.Big := Class in "motorway" | "trunk";
+         for I in Line.First_Index .. Line.Last_Index - 1 loop
+            declare
+               P1 : constant Point2 := Line (I);
+               P2 : constant Point2 := Line (I + 1);
+               Seg_M : constant Real := Sqrt ((P2.X - P1.X) ** 2 + (P2.Y - P1.Y) ** 2) * Width_M / E;
+               N : constant Positive := Positive'Max (1, Integer (Real'Ceiling (Seg_M / 25.0)));
+            begin
+               for K in 0 .. N loop
+                  if K > 0 or else Piece.Pts.Is_Empty then
+                     declare
+                        T  : constant Real := Real (K) / Real (N);
+                        Px : constant Real := P1.X + (P2.X - P1.X) * T;
+                        Py : constant Real := P1.Y + (P2.Y - P1.Y) * T;
+                     begin
+                        --  keep only what lies in this tile (neighbours have their own copy)
+                        if Inside_Tile ((Px, Py), E) then
+                           Add_Point (Px, Py);
+                        else
+                           Flush;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+            end;
+         end loop;
+         Flush;
+      end Add_Road_Lane;
+
       procedure Handle (Layer : String; F : Feature) is
       begin
          if Layer = "building" then
@@ -561,6 +631,7 @@ package body Vector_Tiles is
             if Get (F, "class") in "motorway" | "trunk" | "primary" | "secondary" | "tertiary" | "minor" then
                for L of F.Lines loop
                   Add_Road_Lights (F, L);
+                  Add_Road_Lane (F, L);
                end loop;
             end if;
          end if;
@@ -929,8 +1000,45 @@ package body Vector_Tiles is
       T := (others => <>);
    end Free_Trees;
 
+   function Owner_Of (Id : Tile_Id) return String is ("vt" & Img (Id.X) & "/" & Img (Id.Y));
+
+   procedure Add_Car_Lanes (Id : Tile_Id; Center : Vec3; To_ENU : Mat3; Roads : Road_Vectors.Vector) is
+      To_ECEF : constant Mat3 := Transpose (To_ENU);
+      function Reversed (P : Movers.Point_Vectors.Vector) return Movers.Point_Vectors.Vector is
+         R : Movers.Point_Vectors.Vector;
+      begin
+         for I in reverse 1 .. Natural (P.Length) loop
+            R.Append (P (I));
+         end loop;
+         return R;
+      end Reversed;
+      procedure Lane (Pts : Movers.Point_Vectors.Vector; Rd : Road_Piece) is
+      begin
+         if Rd.Big and then Rd.Oneway /= 0 then
+            --  one carriageway of a dual road: two lanes
+            Movers.Add_Lane (Owner_Of (Id), Activity.Road_Traffic, Movers.Road_Right, Center, To_ECEF, Pts,
+                             Rd.Speed_Kmh, Rd.Spacing_M, 1.8);
+            Movers.Add_Lane (Owner_Of (Id), Activity.Road_Traffic, Movers.Road_Left, Center, To_ECEF, Pts,
+                             Rd.Speed_Kmh, Rd.Spacing_M * 3.0, -1.8);
+         else
+            Movers.Add_Lane (Owner_Of (Id), Activity.Road_Traffic, Movers.Road_Right, Center, To_ECEF, Pts,
+                             Rd.Speed_Kmh, Rd.Spacing_M, (if Rd.Oneway /= 0 then 0.0 else 1.9));
+         end if;
+      end Lane;
+   begin
+      for Rd of Roads loop
+         if Rd.Oneway >= 0 then
+            Lane (Rd.Pts, Rd);
+         end if;
+         if Rd.Oneway <= 0 then
+            Lane (Reversed (Rd.Pts), Rd);
+         end if;
+      end loop;
+   end Add_Car_Lanes;
+
    procedure Release (T : in out Tile_Access) is
    begin
+      Movers.Remove_Owner (Owner_Of (T.Id));
       Free (T.Buildings);
       Free (T.Water);
       Free (T.Decals);
@@ -975,6 +1083,7 @@ package body Vector_Tiles is
                   Upload (D.Lights, T.Lights);
                   Upload_Trees (T.Conifers, D.Conifer_P, Conifer_Mesh);
                   Upload_Trees (T.Broadleaf, D.Broad_P, Broad_Mesh);
+                  Add_Car_Lanes (T.Id, T.Center, T.To_ENU, D.Roads);
                   T.State := Ready;
                end;
             end if;

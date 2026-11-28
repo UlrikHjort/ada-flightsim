@@ -82,6 +82,8 @@ package body Scenery is
    GL_Ready     : Boolean := False;
 
    Lit_Prog, Decal_Prog, Light_Prog : GLuint := 0;
+   --  uniforms set once per object (looked up once)
+   Lit_Model_Loc, Lit_Tint_Loc, Light_Model_Loc, Light_Time_Loc : GLint := GLint (-1);
 
    ------------------------------------------------------------------
    --  Runways
@@ -1015,6 +1017,10 @@ package body Scenery is
       Lit_Prog := Shaders.Build (Lit_VS, Lit_FS, "a_pos,a_normal,a_color");
       Decal_Prog := Shaders.Build (Decal_VS, Decal_FS, "a_pos,a_uvk,a_info");
       Light_Prog := Shaders.Build (Light_VS, Light_FS, "a_pos,a_size,a_color");
+      Lit_Model_Loc := Shaders.Loc (Lit_Prog, "u_model");
+      Lit_Tint_Loc := Shaders.Loc (Lit_Prog, "u_tint");
+      Light_Model_Loc := Shaders.Loc (Light_Prog, "u_model");
+      Light_Time_Loc := Shaders.Loc (Light_Prog, "u_time");
       GL_Ready := True;
    end Init_GL;
 
@@ -1124,15 +1130,20 @@ package body Scenery is
       Shaders.Set (Lit_Prog, "u_tint", 0.9, 0.9, 0.92);
    end Begin_Lit;
 
+   procedure Set_Lit_Model (Model : Mat4) is
+   begin
+      Shaders.Set (Lit_Model_Loc, Model);
+   end Set_Lit_Model;
+
    procedure Set_Tint (C : Vec3) is
    begin
-      Shaders.Set (Lit_Prog, "u_tint", Float (C.X), Float (C.Y), Float (C.Z));
+      Shaders.Set (Lit_Tint_Loc, Float (C.X), Float (C.Y), Float (C.Z));
    end Set_Tint;
 
    procedure Set_Light_Model (Model : Mat4; Time_Offset : Real) is
    begin
-      Shaders.Set (Light_Prog, "u_model", Model);
-      Shaders.Set (Light_Prog, "u_time", Float (Render_Ctx.Frame.Time_S + Time_Offset));
+      Shaders.Set (Light_Model_Loc, Model);
+      Shaders.Set (Light_Time_Loc, Float (Render_Ctx.Frame.Time_S + Time_Offset));
    end Set_Light_Model;
 
    procedure Begin_Lights (Model : Mat4) is

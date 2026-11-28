@@ -54,8 +54,9 @@ package Movers is
 
    --  Cam: camera position (ECEF)
    procedure Update (Cam : Vec3; Dt : Real);
-   procedure Draw;
-   procedure Draw_Lights;
+   --  Near: the near depth pass (only vehicles within ~800 m), else the far pass
+   procedure Draw (Near : Boolean);
+   procedure Draw_Lights (Near : Boolean);
 
    function Vehicle_Count (Cat : Activity.Category) return Natural;
 end Movers;

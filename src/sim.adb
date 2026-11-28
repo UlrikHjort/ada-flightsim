@@ -755,14 +755,14 @@ package body Sim is
                Vector_Tiles.Draw;
                Scenery.Draw;
                Traffic.Draw;
-               Movers.Draw;
+               Movers.Draw (Near => Pass = 2);
                if View /= Cockpit then
                   Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
                end if;
                Scenery.Draw_Lights;
                Vector_Tiles.Draw_Lights;
                Traffic.Draw_Lights;
-               Movers.Draw_Lights;
+               Movers.Draw_Lights (Near => Pass = 2);
                Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
                if Pass = 2 then
                   Precip.Draw (Wx, G.Lat, G.Lon, G.Alt, (Plane.V_NED.Y, Plane.V_NED.X, -Plane.V_NED.Z));

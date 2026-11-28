@@ -23,18 +23,17 @@
 -- WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 -- ***************************************************************************
 
-with Ada.Containers.Indefinite_Vectors;
 with Ada.Numerics.Float_Random;
+with Ada.Unchecked_Deallocation;
 with Ada.Strings.Unbounded;  use Ada.Strings.Unbounded;
 with Vehicle_Models;         use Vehicle_Models;
-with Scenery;
 with Render_Ctx;
+with Scenery;
 
 package body Movers is
 
    use type Activity.Category;
    use type Activity.Level;
-   use type Ada.Containers.Count_Type;
 
    Gen : Ada.Numerics.Float_Random.Generator;
    function Rnd return Real is (Real (Ada.Numerics.Float_Random.Random (Gen)));
@@ -46,30 +45,78 @@ package body Movers is
       Cruise : Real := 0.0;           --  preferred speed
       Len    : Real := 4.5;           --  total length (trains: three coaches)
       Tint   : Vec3 := (0.5, 0.5, 0.5);
-      Phase  : Real := 0.0;
+      --  pose this frame (computed once in Update for vehicles in range): body centre,
+      --  or for trains the three coaches
+      In_Range : Boolean := False;
+      Seg    : Positive := 1;         --  segment hint for the front coach / vehicle centre
+      Pos    : Vec3 := Zero3;
+      Rot    : Mat3 := Identity3;
+      Dist   : Real := 0.0;
+      Pos2, Pos3 : Vec3 := Zero3;
+      Rot2, Rot3 : Mat3 := Identity3;
    end record;
-   package Vehicle_Vectors is new Ada.Containers.Vectors (Positive, Vehicle);
+   --  plain arrays: this is the hot loop of the moving world (thousands of vehicles per frame)
+   type Vehicle_Array is array (Positive range <>) of Vehicle;
+   type Vehicle_Access is access Vehicle_Array;
+   procedure Free is new Ada.Unchecked_Deallocation (Vehicle_Array, Vehicle_Access);
+
+   --  precomputed lane geometry (ECEF): fast poses without searching or normalising
+   type Seg_Info is record
+      P0  : Vec3;        --  start of the segment, side offset applied
+      Dir : Vec3;        --  unit direction
+      Rot : Mat3;        --  body -> ECEF for a vehicle on this segment
+      S0  : Real;        --  distance along the lane at P0
+      Len : Real;
+   end record;
+   type Seg_Array is array (Positive range <>) of Seg_Info;
+   type Seg_Access is access Seg_Array;
+   procedure Free is new Ada.Unchecked_Deallocation (Seg_Array, Seg_Access);
 
    type Lane is record
       Owner    : Unbounded_String;
       Cat      : Activity.Category := Activity.Road_Traffic;
       K        : Mix := Road_Right;
-      Origin   : Vec3 := Zero3;
-      To_ECEF  : Mat3 := Identity3;
-      Pts      : Point_Vectors.Vector;
-      Cum      : Point_Vectors.Vector;     --  X: cumulative length at each point
       Length   : Real := 0.0;
       Speed    : Real := 25.0;             --  m/s
       Spacing  : Real := 200.0;
-      Side     : Real := 0.0;
       Tint     : Vec3 := (0.1, 0.15, 0.35);
       Next_Gap : Real := 0.0;              --  distance to keep before the next vehicle enters
+      Since    : Real := 0.0;              --  metres of traffic flow since the last one entered
       Filled   : Boolean := False;         --  populated for the current level
       Level    : Activity.Level := Activity.Off;
-      Vs       : Vehicle_Vectors.Vector;   --  front-most first
+      Segs     : Seg_Access;
+      Centre   : Vec3 := Zero3;            --  bounding sphere (ECEF) for culling
+      Radius   : Real := 0.0;
+      Vs       : Vehicle_Access;           --  Vs (1 .. N), front-most first
+      N        : Natural := 0;
    end record;
-   package Lane_Vectors is new Ada.Containers.Indefinite_Vectors (Positive, Lane);
+   type Lane_Access is access Lane;
+   procedure Free is new Ada.Unchecked_Deallocation (Lane, Lane_Access);
+   package Lane_Vectors is new Ada.Containers.Vectors (Positive, Lane_Access);
    Lanes : Lane_Vectors.Vector;
+
+   procedure Push (L : in out Lane; V : Vehicle) is
+   begin
+      if L.Vs = null or else L.N = L.Vs'Length then
+         declare
+            Bigger : constant Vehicle_Access := new Vehicle_Array (1 .. Natural'Max (8, 2 * L.N));
+         begin
+            if L.Vs /= null then
+               Bigger (1 .. L.N) := L.Vs (1 .. L.N);
+               Free (L.Vs);
+            end if;
+            L.Vs := Bigger;
+         end;
+      end if;
+      L.N := L.N + 1;
+      L.Vs (L.N) := V;
+   end Push;
+
+   procedure Drop_First (L : in out Lane) is
+   begin
+      L.Vs (1 .. L.N - 1) := L.Vs (2 .. L.N);
+      L.N := L.N - 1;
+   end Drop_First;
 
    Car_Colors : constant array (0 .. 9) of Vec3 :=
      ((0.92, 0.92, 0.92), (0.08, 0.08, 0.09), (0.45, 0.47, 0.50), (0.70, 0.72, 0.74), (0.12, 0.22, 0.45),
@@ -79,29 +126,53 @@ package body Movers is
                        Origin : Vec3; To_ECEF : Mat3; Points : Point_Vectors.Vector;
                        Speed_Kmh, Spacing_M : Real; Side_M : Real := 0.0;
                        Tint : Vec3 := (0.1, 0.15, 0.35)) is
-      L : Lane;
-      Acc : Real := 0.0;
+      N   : constant Natural := Natural (Points.Length);
+      L   : Lane_Access;
+      Cum : array (1 .. N) of Real;
    begin
-      if Points.Length < 2 then
+      if N < 2 then
          return;
       end if;
+      L := new Lane;
+      Cum (1) := 0.0;
+      for I in 2 .. N loop
+         Cum (I) := Cum (I - 1) + Length (Points (I) - Points (I - 1));
+      end loop;
       L.Owner := To_Unbounded_String (Owner);
       L.Cat := Cat;
       L.K := Kind;
-      L.Origin := Origin;
-      L.To_ECEF := To_ECEF;
-      L.Pts := Points;
-      for I in 1 .. Natural (Points.Length) loop
-         if I > 1 then
-            Acc := Acc + Length (Points (I) - Points (I - 1));
-         end if;
-         L.Cum.Append ((Acc, 0.0, 0.0));
-      end loop;
-      L.Length := Acc;
+      L.Length := Cum (N);
+      declare
+         Lo : Vec3 := Points (1);
+         Hi : Vec3 := Points (1);
+      begin
+         for P of Points loop
+            Lo := (Real'Min (Lo.X, P.X), Real'Min (Lo.Y, P.Y), Real'Min (Lo.Z, P.Z));
+            Hi := (Real'Max (Hi.X, P.X), Real'Max (Hi.Y, P.Y), Real'Max (Hi.Z, P.Z));
+         end loop;
+         L.Centre := Origin + To_ECEF * ((Lo + Hi) / 2.0);
+         L.Radius := Length (Hi - Lo) / 2.0 + abs Side_M + 100.0;
+      end;
       L.Speed := Speed_Kmh / 3.6;
       L.Spacing := Spacing_M;
-      L.Side := Side_M;
       L.Tint := Tint;
+      L.Segs := new Seg_Array (1 .. N - 1);
+      for I in L.Segs'Range loop
+         declare
+            A   : constant Vec3 := Points (I);
+            B   : constant Vec3 := Points (I + 1);
+            Dl  : constant Vec3 := (if Length (B - A) > 1.0E-6 then Normalize (B - A) else (1.0, 0.0, 0.0));
+            Rt  : constant Vec3 := Normalize (Cross (Dl, (0.0, 0.0, 1.0)));
+            Dn  : constant Vec3 := Cross (Dl, Rt);
+            M   : constant Mat3 := ((Dl.X, Rt.X, Dn.X), (Dl.Y, Rt.Y, Dn.Y), (Dl.Z, Rt.Z, Dn.Z));
+         begin
+            L.Segs (I) := (P0  => Origin + To_ECEF * (A + Rt * Side_M),
+                           Dir => To_ECEF * Dl,
+                           Rot => To_ECEF * M,
+                           S0  => Cum (I),
+                           Len => Cum (I + 1) - Cum (I));
+         end;
+      end loop;
       Lanes.Append (L);
    end Add_Lane;
 
@@ -109,11 +180,18 @@ package body Movers is
       I : Natural := 1;
    begin
       while I <= Natural (Lanes.Length) loop
-         if To_String (Lanes (I).Owner) = Owner then
-            Lanes.Delete (I);
-         else
-            I := I + 1;
-         end if;
+         declare
+            L : Lane_Access := Lanes (I);
+         begin
+            if To_String (L.Owner) = Owner then
+               Free (L.Segs);
+               Free (L.Vs);
+               Free (L);
+               Lanes.Delete (I);
+            else
+               I := I + 1;
+            end if;
+         end;
       end loop;
    end Remove_Owner;
 
@@ -123,7 +201,6 @@ package body Movers is
       R : constant Real := Rnd;
    begin
       V.S := S;
-      V.Phase := Rnd * 10.0;
       case L.K is
          when Road_Right | Road_Left =>
             if L.K = Road_Right and then R < 0.14 then
@@ -166,194 +243,199 @@ package body Movers is
    end Make;
 
    function Gap_For (L : Lane) return Real is
-      D : constant Real := Activity.Density (L.Cat);
-   begin
-      return L.Spacing / D * (0.45 + 1.1 * Rnd);
-   end Gap_For;
+     (L.Spacing / Activity.Density (L.Cat) * (0.45 + 1.1 * Rnd));
 
    --  spread vehicles along the whole lane (on start-up or a new level)
    procedure Fill (L : in out Lane) is
       S : Real := L.Length - Rnd * L.Spacing / Activity.Density (L.Cat);
    begin
-      L.Vs.Clear;
+      L.N := 0;
       while S > 0.0 loop
          declare
             V : constant Vehicle := Make (L, S);
          begin
-            L.Vs.Append (V);
+            Push (L, V);
             S := S - V.Len - Gap_For (L);
          end;
       end loop;
       L.Next_Gap := Gap_For (L);
+      L.Since := Rnd * L.Next_Gap;
       L.Filled := True;
       L.Level := Activity.Levels (L.Cat);
    end Fill;
 
-   procedure Update (Cam : Vec3; Dt : Real) is
-      pragma Unreferenced (Cam);
-   begin
-      for L of Lanes loop
-         if Activity.Levels (L.Cat) = Activity.Off then
-            L.Vs.Clear;
-            L.Filled := False;
-         elsif not L.Filled or else L.Level /= Activity.Levels (L.Cat) then
-            Fill (L);
-         else
-            --  move, keeping a safe distance to the vehicle ahead
-            for I in 1 .. Natural (L.Vs.Length) loop
-               declare
-                  V : Vehicle renames L.Vs.Reference (I);
-                  Want : Real := V.Cruise;
-               begin
-                  if I > 1 then
-                     declare
-                        A    : constant Vehicle := L.Vs (I - 1);
-                        Gap  : constant Real := A.S - A.Len - V.S;
-                        Safe : constant Real := Real'Max (8.0, V.Speed * 1.6) + (if L.K = Ferry_Route
-                                                                                  or L.K = Shipping then 150.0 else 0.0);
-                     begin
-                        if Gap < Safe then
-                           Want := Real'Min (Want, A.Speed * Real'Max (0.0, Gap) / Safe);
-                        end if;
-                     end;
-                  end if;
-                  if Want > V.Speed then
-                     V.Speed := Real'Min (Want, V.Speed + 1.5 * Dt);
-                  else
-                     V.Speed := Real'Max (Want, V.Speed - 5.0 * Dt);
-                  end if;
-                  V.S := V.S + V.Speed * Dt;
-               end;
-            end loop;
-            --  leave at the end
-            while not L.Vs.Is_Empty and then L.Vs.First_Element.S - L.Vs.First_Element.Len > L.Length loop
-               L.Vs.Delete_First;
-            end loop;
-            --  enter at the start
-            if L.Vs.Is_Empty or else L.Vs.Last_Element.S - L.Vs.Last_Element.Len > L.Next_Gap then
-               L.Vs.Append (Make (L, 0.0));
-               L.Next_Gap := Gap_For (L);
-            end if;
-         end if;
-      end loop;
-   end Update;
-
-   --  position (local) and direction at distance S along the lane
-   procedure At_Distance (L : Lane; S : Real; P, Dir : out Vec3) is
-      Lo : Positive := 1;
-      Hi : Positive := Natural (L.Cum.Length);
-      C  : constant Real := Real'Max (0.0, Real'Min (S, L.Length));
-   begin
-      while Hi - Lo > 1 loop
-         declare
-            M : constant Positive := (Lo + Hi) / 2;
-         begin
-            if L.Cum (M).X <= C then
-               Lo := M;
-            else
-               Hi := M;
-            end if;
-         end;
-      end loop;
-      declare
-         A   : constant Vec3 := L.Pts (Lo);
-         B   : constant Vec3 := L.Pts (Hi);
-         Seg : constant Real := Real'Max (L.Cum (Hi).X - L.Cum (Lo).X, 0.001);
-         T   : constant Real := (C - L.Cum (Lo).X) / Seg;
-      begin
-         Dir := Normalize (B - A);
-         P := A + (B - A) * T;
-         if L.Side /= 0.0 then
-            P := P + Normalize (Cross (Dir, (0.0, 0.0, 1.0))) * L.Side;
-         end if;
-      end;
-   end At_Distance;
-
-   --  ECEF pose of a vehicle whose centre is at distance S (body x along the lane)
-   procedure Pose (L : Lane; S : Real; Pos : out Vec3; Rot : out Mat3) is
-      P, Dir : Vec3;
-   begin
-      At_Distance (L, S, P, Dir);
-      declare
-         Rt : constant Vec3 := Normalize (Cross (Dir, (0.0, 0.0, 1.0)));
-         Dn : constant Vec3 := Cross (Dir, Rt);
-         M  : constant Mat3 := ((Dir.X, Rt.X, Dn.X), (Dir.Y, Rt.Y, Dn.Y), (Dir.Z, Rt.Z, Dn.Z));
-      begin
-         Pos := L.Origin + L.To_ECEF * P;
-         Rot := L.To_ECEF * M;
-      end;
-   end Pose;
-
    function Range_Of (L : Lane; Lights : Boolean) return Real is
      (case L.K is
-         when Road_Right | Road_Left => (if Lights then 12_000.0 else 5_000.0),
+         when Road_Right | Road_Left => (if Lights then 5_000.0 else 3_000.0),
          when Train => (if Lights then 15_000.0 else 12_000.0),
          when Ferry_Route | Shipping => (if Lights then 40_000.0 else 30_000.0));
 
-   --  calls Visit for every coach/vehicle body within range
-   procedure Each_Body (Lights : Boolean;
-                        Visit : not null access procedure (K : Kind; Pos : Vec3; Rot : Mat3; V : Vehicle)) is
-      Cam : constant Vec3 := Render_Ctx.Frame.Cam_ECEF;
+   procedure Fast_Pose (Segs : Seg_Array; S : Real; Hint : in out Positive; Pos : out Vec3; Rot : out Mat3) is
    begin
-      for L of Lanes loop
-         if not L.Vs.Is_Empty
-           and then Length (L.Origin + L.To_ECEF * L.Pts (1) - Cam) < L.Length + Range_Of (L, Lights)
-         then
-            for V of L.Vs loop
+      while Hint < Segs'Last and then S > Segs (Hint).S0 + Segs (Hint).Len loop
+         Hint := Hint + 1;
+      end loop;
+      while Hint > Segs'First and then S < Segs (Hint).S0 loop
+         Hint := Hint - 1;
+      end loop;
+      declare
+         G : Seg_Info renames Segs (Hint);
+      begin
+         Pos := G.P0 + G.Dir * Real'Max (0.0, Real'Min (S - G.S0, G.Len));
+         Rot := G.Rot;
+      end;
+   end Fast_Pose;
+
+   procedure Move (L : in out Lane; Dt : Real) is
+      Extra : constant Real := (if L.K in Ferry_Route | Shipping then 150.0 else 0.0);
+   begin
+      --  keep a safe distance to the vehicle ahead
+      for I in 1 .. L.N loop
+         declare
+            V    : Vehicle renames L.Vs (I);
+            Want : Real := V.Cruise;
+         begin
+            if I > 1 then
                declare
-                  Pos : Vec3;
-                  Rot : Mat3;
+                  A    : Vehicle renames L.Vs (I - 1);
+                  Gap  : constant Real := A.S - A.Len - V.S;
+                  Safe : constant Real := Real'Max (8.0, V.Speed * 1.6) + Extra;
                begin
-                  if V.K = Train_Front then
-                     declare
-                        Lf : constant Real := Vehicle_Models.Length (Train_Front);
-                        Lm : constant Real := Vehicle_Models.Length (Train_Middle);
-                     begin
-                        Pose (L, V.S - Lf / 2.0, Pos, Rot);
-                        if Length (Pos - Cam) < Range_Of (L, Lights) then
-                           Visit (Train_Front, Pos, Rot, V);
-                           Pose (L, V.S - Lf - Lm / 2.0, Pos, Rot);
-                           Visit (Train_Middle, Pos, Rot, V);
-                           Pose (L, V.S - Lf - Lm - Lf / 2.0, Pos, Rot);
-                           Visit (Train_Rear, Pos, Rot, V);
-                        end if;
-                     end;
-                  else
-                     Pose (L, V.S - V.Len / 2.0, Pos, Rot);
-                     if Length (Pos - Cam) < Range_Of (L, Lights) then
-                        Visit (V.K, Pos, Rot, V);
-                     end if;
+                  if Gap < Safe then
+                     Want := Real'Min (Want, A.Speed * Real'Max (0.0, Gap) / Safe);
                   end if;
                end;
-            end loop;
-         end if;
+            end if;
+            if Want > V.Speed then
+               V.Speed := Real'Min (Want, V.Speed + 1.5 * Dt);
+            else
+               V.Speed := Real'Max (Want, V.Speed - 5.0 * Dt);
+            end if;
+            V.S := V.S + V.Speed * Dt;
+         end;
+      end loop;
+      --  leave at the end, enter at the start
+      while L.N > 0 and then L.Vs (1).S - L.Vs (1).Len > L.Length loop
+         Drop_First (L);
+      end loop;
+      --  (counted as flow, so an empty quiet lane does not get a car every frame)
+      L.Since := L.Since + L.Speed * Dt;
+      if L.Since > L.Next_Gap and then (L.N = 0 or else L.Vs (L.N).S - L.Vs (L.N).Len > 10.0) then
+         Push (L, Make (L, 0.0));
+         L.Since := 0.0;
+         L.Next_Gap := Gap_For (L);
+      end if;
+   end Move;
+
+   --  poses for drawing (once per frame, only lanes in range)
+   procedure Place (L : in out Lane; Cam : Vec3) is
+      In_Lane_Range : constant Boolean := Length (L.Centre - Cam) - L.Radius < Range_Of (L, True);
+      Max_D : constant Real := Range_Of (L, True);
+   begin
+      for I in 1 .. L.N loop
+         declare
+            V : Vehicle renames L.Vs (I);
+         begin
+            V.In_Range := False;
+            if In_Lane_Range then
+               if V.K = Train_Front then
+                  declare
+                     Lf : constant Real := Vehicle_Models.Length (Train_Front);
+                     Lm : constant Real := Vehicle_Models.Length (Train_Middle);
+                     H  : Positive;
+                  begin
+                     Fast_Pose (L.Segs.all, V.S - Lf / 2.0, V.Seg, V.Pos, V.Rot);
+                     H := V.Seg;
+                     Fast_Pose (L.Segs.all, V.S - Lf - Lm / 2.0, H, V.Pos2, V.Rot2);
+                     Fast_Pose (L.Segs.all, V.S - Lf - Lm - Lf / 2.0, H, V.Pos3, V.Rot3);
+                  end;
+               else
+                  Fast_Pose (L.Segs.all, V.S - V.Len / 2.0, V.Seg, V.Pos, V.Rot);
+               end if;
+               V.Dist := Length (V.Pos - Cam);
+               V.In_Range := V.Dist < Max_D;
+            end if;
+         end;
+      end loop;
+   end Place;
+
+   procedure Update (Cam : Vec3; Dt : Real) is
+   begin
+      for LA of Lanes loop
+         declare
+            L : Lane renames LA.all;
+         begin
+            if Activity.Levels (L.Cat) = Activity.Off then
+               L.N := 0;
+               L.Filled := False;
+            elsif not L.Filled or else L.Level /= Activity.Levels (L.Cat) then
+               Fill (L);
+            else
+               Move (L, Dt);
+            end if;
+            Place (L, Cam);
+         end;
+      end loop;
+   end Update;
+
+   --  calls Visit for every coach/vehicle body within range
+   procedure Each_Body (Lights, Near : Boolean;
+                        Visit : not null access procedure (K : Kind; Pos : Vec3; Rot : Mat3; V : Vehicle)) is
+      Cam : constant Vec3 := Render_Ctx.Frame.Cam_ECEF;
+      Night : constant Boolean := Scenery.Night_Factor > 0.2;    --  far lights only matter in the dark
+      --  each depth pass draws only what it can show (passes overlap 760 .. 820 m)
+      function In_Pass (D : Real) return Boolean is (if Near then D < 880.0 else D > 700.0);
+   begin
+      for LA of Lanes loop
+         declare
+            L : Lane renames LA.all;
+            D : constant Real := Length (L.Centre - Cam);
+         begin
+            if L.N > 0 and then D - L.Radius < Range_Of (L, Lights)
+              and then (if Near then D - L.Radius < 880.0 else D + L.Radius > 700.0)
+            then
+               for I in 1 .. L.N loop
+                  declare
+                     V : Vehicle renames L.Vs (I);
+                  begin
+                     if V.In_Range and then V.Dist < Range_Of (L, Lights) and then In_Pass (V.Dist + V.Len / 2.0)
+                       and then (not Lights or else Night or else V.Dist < 400.0)
+                       and then (Lights or else V.K not in Car | Van or else V.Dist < 2_000.0)
+                     then
+                        Visit (V.K, V.Pos, V.Rot, V);
+                        if V.K = Train_Front then
+                           Visit (Train_Middle, V.Pos2, V.Rot2, V);
+                           Visit (Train_Rear, V.Pos3, V.Rot3, V);
+                        end if;
+                     end if;
+                  end;
+               end loop;
+            end if;
+         end;
       end loop;
    end Each_Body;
 
-   procedure Draw is
+   procedure Draw (Near : Boolean) is
       procedure One (K : Kind; Pos : Vec3; Rot : Mat3; V : Vehicle) is
       begin
-         Vehicle_Models.Draw (K, Pos, Rot, V.Tint);
+         Vehicle_Models.Add_Body (K, Pos, Rot, V.Tint);
       end One;
    begin
-      Each_Body (False, One'Access);
+      Vehicle_Models.Begin_Bodies;
+      Each_Body (False, Near, One'Access);
+      Vehicle_Models.End_Bodies;
    end Draw;
 
-   procedure Draw_Lights is
-      Begun : Boolean := False;
+   procedure Draw_Lights (Near : Boolean) is
       procedure One (K : Kind; Pos : Vec3; Rot : Mat3; V : Vehicle) is
+         pragma Unreferenced (V);
       begin
-         if not Begun then
-            Scenery.Begin_Lights (Render_Ctx.Model (Pos, Rot));
-            Begun := True;
-         end if;
-         Vehicle_Models.Draw_Lights (K, Pos, Rot, V.Phase);
+         Vehicle_Models.Add_Lights (K, Pos, Rot);
       end One;
    begin
-      Each_Body (True, One'Access);
-      if Begun then
-         Scenery.End_Lights;
-      end if;
+      Vehicle_Models.Begin_Lights;
+      Each_Body (True, Near, One'Access);
+      Vehicle_Models.End_Lights;
    end Draw_Lights;
 
    function Vehicle_Count (Cat : Activity.Category) return Natural is
@@ -361,7 +443,7 @@ package body Movers is
    begin
       for L of Lanes loop
          if L.Cat = Cat then
-            N := N + Natural (L.Vs.Length);
+            N := N + L.N;
          end if;
       end loop;
       return N;
