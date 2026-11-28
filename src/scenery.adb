@@ -463,6 +463,37 @@ package body Scenery is
       end loop;
    end Add_Bridge;
 
+   --  pylon positions, read by the vector-tile workers
+   type LatLon_Array is array (1 .. 16) of LatLon;
+   protected Structures is
+      procedure Add (P : LatLon);
+      function Near (Lat, Lon, Radius_M : Real) return Boolean;
+   private
+      List : LatLon_Array;
+      Count : Natural := 0;
+   end Structures;
+
+   protected body Structures is
+      procedure Add (P : LatLon) is
+      begin
+         if Count < List'Last then
+            Count := Count + 1;
+            List (Count) := P;
+         end if;
+      end Add;
+      function Near (Lat, Lon, Radius_M : Real) return Boolean is
+      begin
+         for I in 1 .. Count loop
+            if Geo.Distance (Lat, Lon, List (I).Lat, List (I).Lon) < Radius_M then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Near;
+   end Structures;
+
+   function Hand_Modelled (Lat, Lon : Real) return Boolean is (Structures.Near (Lat, Lon, 45.0));
+
    procedure Add_Cable_Stayed (L : in out Layer; S : Span) is
       Concrete : constant Vec3 := (0.75, 0.75, 0.73);
       Cable    : constant Vec3 := (0.85, 0.85, 0.85);
@@ -475,6 +506,8 @@ package body Scenery is
       Leg_Off : constant Real := 17.0;     --  legs stand outside the 30 m wide deck
       N_Cables : constant := 20;
    begin
+      Structures.Add (S.P1);
+      Structures.Add (S.P2);
       for P of Vec3_List'(P1, P2) loop
          declare
             Toward_Mid : constant Vec3 := (if P = P1 then Dir else -Dir);

@@ -17,6 +17,9 @@ package Sim is
       Time_Offset_H : Real := 0.0;             --  shift sun time
       Air_Ft     : Real := 0.0;                --  > 0: start airborne this high above the runway
       Start_View : View_Kind := Cockpit;
+      Shot_Path  : Unbounded_String;      --  screenshot mode: save this PNG when loaded, then quit
+      Orbit_Set  : Boolean := False;
+      Orbit_Az, Orbit_El, Orbit_Dist : Real := 0.0;
       No_Sound   : Boolean := False;
       No_OSM     : Boolean := False;
       Tune_ILS   : Boolean := False;            --  tune NAV1 to the ILS ahead at start
@@ -47,6 +50,8 @@ package Sim is
    Show_Help  : Boolean := False;
    Show_Taf   : Boolean := False;
    Show_Panel : Boolean := True;
+   Shot_Mode  : Boolean := False;   --  clean frame (no status text), frozen aircraft
+   Shot_Taken : Boolean := False;
    FPS        : Real := 0.0;
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)
 

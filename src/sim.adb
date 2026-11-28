@@ -160,6 +160,13 @@ package body Sim is
       Clock_Offset := C.Time_Offset_H * 3600.0;
       Aircraft.Load_Model (To_String (C.Data_Dir) & "/aircraft/" & To_String (C.Aircraft_Id) & ".acf");
       View := C.Start_View;
+      Shot_Mode := Length (C.Shot_Path) > 0;
+      if C.Orbit_Set then
+         View := Orbit;
+         Orbit_Az := C.Orbit_Az;
+         Orbit_El := C.Orbit_El;
+         Orbit_Dist := C.Orbit_Dist;
+      end if;
       Net.Init;
       Airports.Load (Cache);
       Airports.Register_Flat_Zones;
@@ -454,6 +461,10 @@ package body Sim is
       if K_Zoom_Out then Orbit_Dist := Clamp (Orbit_Dist * (1.0 + 1.0 * Dt), 8.0, 2000.0); end if;
    end Update_Controls;
 
+   Shot_Wait  : Real := 0.0;
+   Shot_Ready : Natural := 0;
+   Shot_Draw  : Boolean := False;   --  screenshot mode draws nothing until the scenery is loaded
+   Shot_Drawn : Natural := 0;
    procedure Tick (Frame_Time_Us : Long_Long_Integer) is
       Dt : Real := 0.0;
    begin
@@ -482,6 +493,11 @@ package body Sim is
          then
             Loading := False;
             Place_At_Start;
+            if Shot_Mode then
+               --  one tiny step fills the derived values (airspeed, AGL ...) the instruments show
+               Aircraft.Step (Plane, Ctl, Wx, 0.001);
+               Paused := True;      --  then freeze the aircraft where it was placed
+            end if;
             Put_Line ("Scenery ready after" & Integer (Load_Time)'Image & " s");
          end if;
       elsif not Paused and then Dialogs_Open = 0 then
@@ -495,6 +511,24 @@ package body Sim is
             end if;
          end;
          Weather.Set_Position (Plane.Lat, Plane.Lon);
+      end if;
+      --  screenshot mode: shoot when the scenery around the camera has finished loading
+      if Shot_Mode and then not Loading and then not Shot_Taken then
+         Shot_Wait := Shot_Wait + Dt;
+         if Terrain.Tiles_Pending = 0 and then Vector_Tiles.Tiles_Pending = 0 then
+            Shot_Ready := Shot_Ready + 1;
+         else
+            Shot_Ready := 0;
+         end if;
+         if not Shot_Draw and then (Shot_Ready >= 8 or else Shot_Wait > 240.0) then
+            Shot_Draw := True;          --  scenery complete: start drawing
+         elsif Shot_Draw then
+            Shot_Drawn := Shot_Drawn + 1;
+            if Shot_Drawn = 3 then
+               Capture.Request_Screenshot (To_String (Cfg.Shot_Path));
+               Shot_Taken := True;
+            end if;
+         end if;
       end if;
       Last_Dt := Dt;
       Flash_Time := Flash_Time - Dt;
@@ -652,6 +686,9 @@ package body Sim is
             Update_Ms := (Float (To_Duration (T1 - T0)) * 1000.0, Float (To_Duration (T2 - T1)) * 1000.0,
                           Float (To_Duration (Clock - T2)) * 1000.0);
          end;
+         if Shot_Mode and then not Shot_Draw then
+            return;     --  loading only: drawing on a software renderer would take seconds per frame
+         end if;
 
          Viewport (0, 0, GLsizei (Width), GLsizei (Height));
          Clear_Color (GLfloat (Frame.Fog_Color.X), GLfloat (Frame.Fog_Color.Y), GLfloat (Frame.Fog_Color.Z), 1.0);

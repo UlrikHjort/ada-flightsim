@@ -1,5 +1,7 @@
 # Ada Flight Simulator
 
+![F-16 over the Øresund Bridge](docs/images/bridge.jpg)
+
 A flight simulator written in Ada with GtkAda and OpenGL, built on real-world
 open data, anywhere on Earth:
 
@@ -15,6 +17,19 @@ The Øresund Bridge has a hand-tuned model. In Advent its pylon tops light up li
 advent candles, one more each Sunday, all four until 1 January. They burn from 15:00 to
 08:00 (follows the simulated date and time: Environment → Date and time).
 
+| | |
+| --- | --- |
+| ![Copenhagen at night from the F-16 HUD](docs/images/night.jpg) | ![Cessna on the ILS to Copenhagen Kastrup, moving map](docs/images/panel.jpg) |
+| Copenhagen's city lights through the F-16 HUD | Cessna on the ILS to Kastrup, with moving map |
+| ![F-16 over the Alps near the Matterhorn](docs/images/alps.jpg) | ![Advent candles on the Øresund Bridge at dusk](docs/images/advent.jpg) |
+| Anywhere on Earth: the Alps near the Matterhorn | The Øresund Bridge's advent candles at dusk |
+| ![Cessna 172 on runway 22R at Copenhagen](docs/images/ekch.jpg) | |
+| Ready for take-off on runway 22R at Kastrup | |
+
+<sub>The screenshots are taken in the simulator (`--shot`, see below). They contain Sentinel-2
+cloudless imagery © EOX IT Services (CC BY-NC-SA 4.0) and OpenStreetMap data
+© OpenStreetMap contributors (ODbL).</sub>
+
 ## Building and running
 
 Requires GNAT, gprbuild, GtkAda (GTK3), libcurl, X11/GLX, PulseAudio and an OpenGL 3.3 GPU
@@ -28,6 +43,8 @@ gprbuild -P flightsim.gpr
 ./bin/flightsim --air 1500 --ils --map 15           # on an ILS approach, moving map open
 ./bin/flightsim --pos 55.592,12.775,110 --air 700   # near the Øresund Bridge
 ./bin/flightsim --airport KSFO --aircraft f16       # anywhere in the world
+./bin/flightsim --aircraft f16 --pos 55.58,12.852,248 --air 550 \
+    --orbit 22,4,28 --no-panel --shot bridge.png    # the screenshot above
 ```
 
 Options:
@@ -48,6 +65,9 @@ Options:
 | `--invert-throttle` | reverse the throttle lever |
 | `--no-sound`, `--no-osm` | turn off sound or OSM scenery |
 | `--size WxH`, `--msaa N` | window size, antialiasing samples (0 = off) |
+| `--shot FILE.png` | screenshot mode: wait until the scenery is loaded, save the frame without status text, quit |
+| `--orbit AZ,EL,DIST` | orbit camera: azimuth from behind the aircraft, elevation (degrees), distance (m) |
+| `--no-panel` | hide the instrument panel |
 
 `FLIGHTSIM_PROFILE=1` prints frame timing and every frame slower than 25 ms, with the time spent loading terrain, OSM and runways.
 

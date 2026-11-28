@@ -32,11 +32,15 @@ package Shaders is
      "uniform vec3 u_zenith; uniform float u_time;" & ASCII.LF &
      "const float WTP = 6.2831853 / 4096.0;" & ASCII.LF &
      "vec2 wave_slope(vec2 p) { vec2 s = vec2(0.0);" &
+     --  metres per pixel: waves shorter than ~2 pixels fade out instead of aliasing into rings
+     "  float fw = max(length(dFdx(p)), length(dFdy(p)));" &
      "  vec4 k[6] = vec4[6](vec4(512.0, 128.0, 0.020, 0.9), vec4(-256.0, 384.0, 0.016, 1.3)," &
      "     vec4(640.0, -448.0, 0.012, 1.7), vec4(-1024.0, -896.0, 0.009, 2.3), vec4(1536.0, 640.0, 0.006, 2.9)," &
      "     vec4(-2048.0, 1792.0, 0.004, 3.7));" &
      "  for (int i = 0; i < 6; i++) { vec2 d = k[i].xy * WTP; float ph = dot(d, p) + u_time * k[i].w;" &
-     "     s += d * k[i].z / length(d) * cos(ph) * 3.5; } return s; }" & ASCII.LF &
+     "     float lambda = 6.2831853 / length(d);" &
+     "     float keep = 1.0 - smoothstep(0.08 * lambda, 0.3 * lambda, fw);" &
+     "     s += d * k[i].z / length(d) * cos(ph) * 3.5 * keep; } return s; }" & ASCII.LF &
      "vec3 water_color(vec2 wave, vec3 world) { float dist = length(world); vec3 view = -world / max(dist, 0.001);" &
      " vec2 sl = wave_slope(wave) * (1.0 - smoothstep(200.0, 2500.0, dist));" &
      " vec3 n = normalize(vec3(-sl, 1.0));" &

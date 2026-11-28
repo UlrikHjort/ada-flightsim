@@ -41,6 +41,10 @@ package Scenery is
    procedure Set_Date (Seconds_J2000 : Real);
    function Advent_Candles (Seconds_J2000 : Real) return Natural;
 
+   --  True near a hand-modelled structure (bridge pylons): OSM buildings there are skipped,
+   --  because OSM maps the pylons as tall buildings.  Safe to call from worker tasks.
+   function Hand_Modelled (Lat, Lon : Real) return Boolean;
+
    --  0 = day, 1 = night (controls light intensity)
    Night_Factor : Real := 0.0;
 end Scenery;

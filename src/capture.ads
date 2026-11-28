@@ -3,6 +3,8 @@
 --  Files go to captures/.
 package Capture is
    procedure Request_Screenshot;
+   procedure Request_Screenshot (Path : String);   --  to this file
+   function Saved_Count return Natural;            --  screenshots written so far
    procedure Toggle_Recording;
    function Recording return Boolean;
    function Recording_Seconds return Long_Float;

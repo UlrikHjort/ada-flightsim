@@ -151,6 +151,14 @@ package body Vector_Tiles is
             return;              --  owned by the neighbouring tile
          end if;
          declare
+            C_Lat, C_Lon : Real;
+         begin
+            Tile_To_LatLon (Real (Id.X) + Cx / E, Real (Id.Y) + Cy / E, Zoom, C_Lat, C_Lon);
+            if Scenery.Hand_Modelled (C_Lat, C_Lon) then
+               return;           --  e.g. the Øresund Bridge pylons: our own model is drawn there
+            end if;
+         end;
+         declare
             Lat, Lon : Real;
             H     : constant Real := Clamp (Get_Num (F, "render_height", 8.0), 2.5, 900.0);
             Min_H : constant Real := Clamp (Get_Num (F, "render_min_height", 0.0), 0.0, H - 0.5);

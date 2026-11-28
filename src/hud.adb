@@ -1031,7 +1031,8 @@ package body HUD is
    begin
       HUD.Cr := Cr;
 
-      --  top-left: location + weather
+      --  top-left: location + weather (not in screenshot mode)
+      if not Sim.Shot_Mode then
       declare
          Wind : constant String :=
            (if Wx.Wind_Kt < 1.0 then "calm"
@@ -1071,6 +1072,7 @@ package body HUD is
          end loop;
          Text_Box (W - 24.0 - Max_W, 26.0, Lines, 13.0);
       end;
+      end if;
 
       Max_G := Real'Max (Max_G, Sim.Plane.G_Load);
       if Sim.Plane.On_Ground then
@@ -1089,7 +1091,7 @@ package body HUD is
       if Sim.Map_Range_NM > 0.0 then
          Moving_Map (W, H);
       end if;
-      if Sim.Message /= "" then
+      if Sim.Message /= "" and then not Sim.Shot_Mode then
          Font (15.0, False, True);
          Text_Box (W / 2.0 - Text_Width (Sim.Message) / 2.0, 96.0, (1 => U (Sim.Message)), 15.0);
       end if;
@@ -1112,7 +1114,7 @@ package body HUD is
             Text (W / 2.0 - 35.0, 31.0, "REC " & Pad (T / 60, 2) & ":" & Pad (T mod 60, 2));
          end;
       end if;
-      if Capture.Message /= "" then
+      if Capture.Message /= "" and then not Sim.Shot_Mode then
          Font (14.0, False, True);
          Text_Box (W / 2.0 - Text_Width (Capture.Message) / 2.0, 66.0, (1 => U (Capture.Message)), 14.0);
       end if;
@@ -1128,7 +1130,7 @@ package body HUD is
       elsif Sim.Plane.Crashed then
          Color (1.0, 0.2, 0.15);
          Text_C (W / 2.0, H * 0.35, "CRASHED  -  press R to restart");
-      elsif Sim.Paused and then Sim.Dialogs_Open = 0 then
+      elsif Sim.Paused and then Sim.Dialogs_Open = 0 and then not Sim.Shot_Mode then
          Color (1.0, 1.0, 1.0);
          Text_C (W / 2.0, H * 0.35, "PAUSED");
       end if;

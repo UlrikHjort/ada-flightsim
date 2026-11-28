@@ -26,6 +26,8 @@ package body Capture is
    procedure Free is new Ada.Unchecked_Deallocation (Byte_Array, Byte_Array_Access);
 
    Want_Shot  : Boolean := False;
+   Shot_Path  : Unbounded_String;
+   Saved      : Natural := 0 with Atomic;
    Rec        : Boolean := False;
    Want_Rec   : Boolean := False;
    Rec_W, Rec_H : Integer := 0;
@@ -73,6 +75,7 @@ package body Capture is
             Ada.Text_IO.Put_Line ("Screenshot failed: " & To_String (File));
          end if;
          Free (Pixels);
+         Saved := Saved + 1;
       end loop;
    end Saver;
 
@@ -80,6 +83,14 @@ package body Capture is
    begin
       Want_Shot := True;
    end Request_Screenshot;
+
+   procedure Request_Screenshot (Path : String) is
+   begin
+      Shot_Path := To_Unbounded_String (Path);
+      Want_Shot := True;
+   end Request_Screenshot;
+
+   function Saved_Count return Natural is (Saved);
 
    procedure Toggle_Recording is
    begin
@@ -124,7 +135,8 @@ package body Capture is
          declare
             Row  : constant Natural := Width * 3;
             Img  : constant Byte_Array_Access := new Byte_Array (0 .. Width * Height * 3 - 1);
-            Path : constant String := Dir & "/flightsim-" & Stamp & ".png";
+            Path : constant String :=
+              (if Length (Shot_Path) > 0 then To_String (Shot_Path) else Dir & "/flightsim-" & Stamp & ".png");
          begin
             for Y in 0 .. Height - 1 loop     --  GL rows are bottom-up
                Img (Y * Row .. Y * Row + Row - 1) :=

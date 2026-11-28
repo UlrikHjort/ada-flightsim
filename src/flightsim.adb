@@ -13,6 +13,8 @@ with Glib;
 with Ada.Real_Time;             use Ada.Real_Time;
 with Ada.Environment_Variables;
 with GNAT.OS_Lib;
+with Capture;
+with Vector_Tiles;
 with Gdk.Event;
 with Gdk.Types;                 use type Gdk.Types.Gdk_Key_Type;
 with Gtk.Main;
@@ -65,6 +67,10 @@ procedure Flightsim is
       T0 : constant Time := Clock;
    begin
       Sim.Tick (Us);
+      if Sim.Shot_Taken and then Capture.Saved_Count > 0 then
+         Put_Line ("Screenshot written: " & To_String (Cfg.Shot_Path));
+         GNAT.OS_Lib.OS_Exit (0);
+      end if;
       if GL_Ok then
          Native_GL.Make_Current;
          Sim.Render;
@@ -80,7 +86,8 @@ procedure Flightsim is
          N_Frames := N_Frames + 1;
          if N_Frames mod 120 = 0 then
             Put_Line ("fps" & Integer (Sim.FPS)'Image & "  tick+render+swap ms" & Duration'Image (R_Acc / 120 * 1000)
-                      & "  terrain tiles" & Terrain.Tiles_Loaded'Image & " +" & Terrain.Tiles_Pending'Image);
+                      & "  terrain tiles" & Terrain.Tiles_Loaded'Image & " +" & Terrain.Tiles_Pending'Image
+                      & "  osm" & Vector_Tiles.Tiles_Loaded'Image & " +" & Vector_Tiles.Tiles_Pending'Image);
             R_Acc := 0.0;
          end if;
       end if;
@@ -133,6 +140,7 @@ procedure Flightsim is
       Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
                 & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit] [--pos LAT,LON[,HDG]]"
                 & " [--aircraft c172|f16] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
+                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--no-panel]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
 
@@ -199,6 +207,21 @@ begin
             Cfg.Tune_ILS := True;
          elsif A = "--map" then
             Cfg.Map_NM := Long_Float'Value (Next);
+         elsif A = "--shot" then
+            Cfg.Shot_Path := To_Unbounded_String (Next);
+         elsif A = "--no-panel" then
+            Sim.Show_Panel := False;
+         elsif A = "--orbit" then
+            declare
+               V  : constant String := Next;
+               C1 : constant Natural := Ada.Strings.Fixed.Index (V, ",");
+               C2 : constant Natural := Ada.Strings.Fixed.Index (V (C1 + 1 .. V'Last), ",");
+            begin
+               Cfg.Orbit_Set := True;
+               Cfg.Orbit_Az := Long_Float'Value (V (V'First .. C1 - 1));
+               Cfg.Orbit_El := Long_Float'Value (V (C1 + 1 .. C2 - 1));
+               Cfg.Orbit_Dist := Long_Float'Value (V (C2 + 1 .. V'Last));
+            end;
          elsif A = "--no-osm" then
             Cfg.No_OSM := True;
          elsif A = "--no-sound" then
