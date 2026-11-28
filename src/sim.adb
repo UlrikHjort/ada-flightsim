@@ -142,6 +142,8 @@ package body Sim is
       Ctl.Parking_Brake := True;
       Prev_Joy_Thr := -1.0;
       Ctl.Gear_Down := True;
+      Ctl.Flaps := Aircraft.Current.Takeoff_Flaps;
+      Plane.Flap_Deg := Aircraft.Flap_Angle (Ctl.Flaps);
       if Cfg.Air_Ft > 0.0 then
          --  airborne start: 3 km behind the threshold (more for fast aircraft), on the centreline
          declare
@@ -299,6 +301,8 @@ package body Sim is
             Ctl := (others => <>);
             Ctl.Parking_Brake := True;
             Ctl.Gear_Down := True;
+            Ctl.Flaps := Aircraft.Current.Takeoff_Flaps;
+            Plane.Flap_Deg := Aircraft.Flap_Angle (Ctl.Flaps);
          end;
          Flash ("Aircraft: " & Id);
       else

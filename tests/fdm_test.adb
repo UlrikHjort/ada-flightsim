@@ -31,6 +31,7 @@ with Math3D;     use Math3D;
 with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
 
 procedure Fdm_Test is
+   type Name_List is array (Positive range <>) of access String;
    package R_IO is new Float_IO (Real);
    S : State;
    C : Controls;
@@ -105,6 +106,31 @@ procedure Fdm_Test is
    end Airliner_Takeoff;
 begin
    W.Valid := True;
+   --  a pilot's take-off: take-off flaps, half stick at Vr, then hold 8 degrees
+   for F of Name_List'(new String'("data/aircraft/b737.acf"), new String'("data/aircraft/md82.acf"),
+                       new String'("data/aircraft/b747.acf")) loop
+      declare
+         Lat0, Lon0, Dist : Real;
+      begin
+         Load_Model (F.all);
+         Reset (S, 55.62, 12.65, 5.0, 90.0);
+         Lat0 := S.Lat; Lon0 := S.Lon;
+         C := (others => <>);
+         C.Parking_Brake := False; C.Flaps := Current.Takeoff_Flaps; C.Throttle := 1.0;
+         S.Flap_Deg := Flap_Angle (C.Flaps);
+         for I in 1 .. 4000 loop
+            Step (S, C, W, 0.02);
+            if S.IAS_Kt > 145.0 then
+               C.Elevator := (if S.Pitch < 8.0 then 0.5 else Clamp (0.1 * (8.0 - S.Pitch), -1.0, 1.0));
+            end if;
+            exit when S.Crashed or else (not S.On_Ground and then S.AGL > 3.0);
+         end loop;
+         Dist := Sqrt (((S.Lat - Lat0) * 111_320.0) ** 2 + ((S.Lon - Lon0) * 111_320.0 * Cos (S.Lat * Deg)) ** 2);
+         Put ((if S.On_Ground or else S.Crashed or else Dist > 2000.0 then "FAIL  " else "ok    ")
+              & F.all & ": airborne at"); R_IO.Put (S.IAS_Kt, 1, 0, 0); Put (" kt after"); R_IO.Put (Dist, 1, 0, 0);
+         Put_Line (" m");
+      end;
+   end loop;
    Airliner_Takeoff ("737-800 class", "data/aircraft/b737.acf", 3, 145.0);
    Airliner_Takeoff ("MD-82 class", "data/aircraft/md82.acf", 1, 140.0);
    Airliner_Takeoff ("747-400 class", "data/aircraft/b747.acf", 4, 160.0);

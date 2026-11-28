@@ -47,6 +47,7 @@ mach_effects    yes
 flaps           4 40 2.5
 flap_detents    11 15 28 40
 flap_curve      0.5
+takeoff_flaps   1                       # selected when starting on the runway
 retractable_gear 8
 ground_spoilers -0.5
 reversers       0.40
@@ -58,9 +59,9 @@ gear_height     2.90 0.12
 crash_sink      3.5
 #        x      y      z      spring   damper  mu_lat kind
 contact  20.5   0.0    2.90   400000   55000   0.7    nose
-contact  -1.5   -2.54  2.90   1800000  270000  0.9    main
-contact  -1.5   2.54   2.90   1800000  270000  0.9    main
-contact  -23.0  0.0    -1.28  1800000  270000  0.5    tail
+contact  -0.6   -2.54  2.90   1800000  270000  0.9    main
+contact  -0.6   2.54   2.90   1800000  270000  0.9    main
+contact  -23.0  0.0    -1.45  1800000  270000  0.5    skid   # tail strike: scrapes, not fatal
 contact  -5.0   -16.4  1.2    1800000  270000  0.5    tip
 contact  -5.0   16.4   1.2    1800000  270000  0.5    tip
 

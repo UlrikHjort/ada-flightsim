@@ -47,6 +47,7 @@ mach_effects    yes
 flaps           8 40 2.5
 flap_detents    1 2 5 10 15 25 30 40
 flap_curve      0.5                     # Fowler flaps: the first settings add the most lift
+takeoff_flaps   3                       # selected when starting on the runway
 retractable_gear 8
 ground_spoilers -0.55
 reversers       0.45
@@ -58,9 +59,9 @@ gear_height     3.30 0.12
 crash_sink      3.5
 #        x      y      z      spring   damper  mu_lat kind
 contact  14.3   0.0    3.30   450000   60000   0.7    nose
-contact  -1.3   -2.86  3.30   2000000  300000  0.9    main
-contact  -1.3   2.86   3.30   2000000  300000  0.9    main
-contact  -17.5  0.0    0.10   2000000  300000  0.5    tail
+contact  -0.5   -2.86  3.30   2000000  300000  0.9    main
+contact  -0.5   2.86   3.30   2000000  300000  0.9    main
+contact  -17.5  0.0    0.00    2000000  300000  0.5    skid   # tail strike: scrapes, not fatal
 contact  2.0    -4.9   2.55   2000000  300000  0.5    pod
 contact  2.0    4.9    2.55   2000000  300000  0.5    pod
 contact  -5.0   -17.9  1.0    2000000  300000  0.5    tip

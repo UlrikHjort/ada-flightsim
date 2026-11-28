@@ -101,6 +101,7 @@ package Aircraft is
       Autobrake : Boolean := False;
       AP_Pitch, AP_Roll : Real := 1.0;          --  autopilot gain scales (stick per degree)
       Yaw_Damper : Real := 0.0;                 --  rudder per rad/s of yaw-rate change (0 = none)
+      Takeoff_Flaps : Natural := 0;             --  flap notch selected when starting on the ground
       Flap_Curve : Real := 1.0;                 --  flap lift ~ fraction ** curve (Fowler flaps: < 1)
       Thrust_Mach : Real := 0.15;               --  jet thrust change per Mach (high-bypass fans lose thrust)
    end record;

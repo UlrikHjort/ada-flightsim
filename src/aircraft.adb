@@ -184,6 +184,7 @@ package body Aircraft is
                   elsif K = "autopilot" then M.AP_Pitch := Num; M.AP_Roll := Num;
                   elsif K = "jet_mach" then M.Thrust_Mach := Num;
                   elsif K = "flap_curve" then M.Flap_Curve := Num;
+                  elsif K = "takeoff_flaps" then M.Takeoff_Flaps := Natural'Value (Word);
                   elsif K = "yaw_damper" then M.Yaw_Damper := Num;
                   elsif K = "ground_spoilers" then M.Ground_Spoilers := True; M.CL_Spoiler := Num;
                   elsif K = "reversers" then M.Reverse_Frac := Num;

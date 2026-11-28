@@ -239,6 +239,9 @@ survivable when gentle. The HUD shows:
 * Flap detents with slats.
 * Spoilers: in the flight detent, or armed so they deploy on touchdown.
 * Thrust reversers, autobrake and a yaw damper.
+* On the runway they start with their take-off flaps set: 737 flaps 5, MD-82
+  flaps 11, 747 flaps 10. Rotate at about 145 kt with a moderate pull to about
+  8° nose-up. Above 11° the tail scrapes the runway.
 * They are named "class" and painted in a neutral scheme: these are models of
   the types, not of any airline.
 
