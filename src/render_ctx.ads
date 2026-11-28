@@ -47,6 +47,10 @@ package Render_Ctx is
       Sky_Zenith  : Vec3 := (0.25, 0.45, 0.8);
       Width, Height : Integer := 1;
       Time_S      : Real := 0.0;
+      --  lowest cloud layer for reflections in water (Cloud_Cover 0 = none / off)
+      Cloud_E, Cloud_N : Real := 0.0;     --  cloud noise offset
+      Cloud_Z     : Real := 0.0;          --  height of the layer's middle above the camera
+      Cloud_Cover : Real := 0.0;
    end record;
 
    Frame : Frame_State;

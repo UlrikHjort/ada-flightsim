@@ -53,6 +53,7 @@ package body Scenery is
       Decals, Objects, Lines, Lights : Builder;
       M_Decals, M_Objects, M_Lines, M_Lights : Mesh;
       Dirty   : Boolean := False;
+      Socks   : Movers.Point_Vectors.Vector;   --  wind sock pivots (top of the pole), layer frame
    end record;
 
    procedure Set_Origin (L : in out Layer; Lat, Lon : Real) is
@@ -82,6 +83,7 @@ package body Scenery is
    GL_Ready     : Boolean := False;
 
    Lit_Prog, Decal_Prog, Light_Prog : GLuint := 0;
+   Sock_Mesh : Mesh;          --  wind sock cone along +x, pivot at the origin
    --  uniforms set once per object (looked up once)
    Lit_Model_Loc, Lit_Tint_Loc, Light_Model_Loc, Light_Time_Loc : GLint := GLint (-1);
 
@@ -177,22 +179,98 @@ package body Scenery is
                   Vertex (L.Lights, P2 + Right * X + Dir * 3.5 + Lift, (1.0, 1.0, 0.0), Red);
                end;
             end loop;
-            --  simple approach light bar (white), 300 m, every 30 m
-            for K in 1 .. 10 loop
-               Vertex (L.Lights, P1 - Dir * (30.0 * Real (K)) + Up * 1.0, (1.3, 1.0, 0.0), White);
-               Vertex (L.Lights, P2 + Dir * (30.0 * Real (K)) + Up * 1.0, (1.3, 1.0, 0.0), White);
-            end loop;
+            declare
+               Lvl : constant Activity.Level := Activity.Levels (Activity.Details);
+               use type Activity.Level;
+               Full_ALS : constant Boolean := Lvl >= Activity.Medium and then R.Paved and then Len >= 2_000.0;
+            begin
+               for E in 1 .. 2 loop
+                  declare
+                     --  threshold, landing direction, the pilot's left
+                     T    : constant Vec3 := (if E = 1 then P1 else P2);
+                     Land : constant Vec3 := (if E = 1 then Dir else -Dir);
+                     Left : constant Vec3 := (if E = 1 then -Right else Right);
+                     Out_Dir : constant Vec3 := -Land;      --  towards the approaching aircraft
+                  begin
+                     if Full_ALS then
+                        --  900 m approach lights: centreline barrettes, crossbar at 300 m,
+                        --  and sequenced flashers running towards the runway twice a second
+                        for K in 2 .. 30 loop
+                           declare
+                              C : constant Vec3 := T - Land * (30.0 * Real (K)) + Up * 1.0;
+                           begin
+                              for J in -2 .. 2 loop
+                                 Vertex (L.Lights, C + Left * (0.9 * Real (J)), (1.1, 1.0, 0.0), White);
+                              end loop;
+                              if K = 10 then
+                                 for J in 3 .. 16 loop
+                                    Vertex (L.Lights, C + Left * Real (J), (1.1, 1.0, 0.0), White);
+                                    Vertex (L.Lights, C - Left * Real (J), (1.1, 1.0, 0.0), White);
+                                 end loop;
+                              end if;
+                              if K >= 10 then
+                                 Vertex (L.Lights, C + Up * 0.6, (2.0, 2.0, 7.0 + Real (30 - K) / 21.0 * 0.5),
+                                         (1.0, 1.0, 1.0));
+                              end if;
+                           end;
+                        end loop;
+                     else
+                        --  simple approach light bar (white), 300 m, every 30 m
+                        for K in 1 .. 10 loop
+                           Vertex (L.Lights, T - Land * (30.0 * Real (K)) + Up * 1.0, (1.3, 1.0, 0.0), White);
+                        end loop;
+                     end if;
+                     if Lvl >= Activity.Low and then R.Paved and then Len >= 800.0 then
+                        --  PAPI: four units left of the touchdown zone; each shows white above
+                        --  its angle and red below (on a 3 degree path: two white, two red)
+                        declare
+                           Angles : constant array (0 .. 3) of Real := (3.5, 3.17, 2.83, 2.5);
+                           Base : constant Vec3 := T + Land * Real'Min (300.0, Len * 0.2) + Up * 0.6;
+                           A    : constant Vec3 := Normalize ((Out_Dir.X, Out_Dir.Y, 0.0));
+                        begin
+                           for U in 0 .. 3 loop
+                              Vertex (L.Lights, Base + Left * (Hw + 15.0 + 9.0 * Real (U)), (1.1, 2.0, 6.0),
+                                      (Angles (U), A.X, A.Y));
+                           end loop;
+                        end;
+                     end if;
+                  end;
+               end loop;
+            end;
          end;
       end if;
+      --  wind socks: left of each threshold, 150 m in
+      declare
+         use type Activity.Level;
+      begin
+         if Activity.Levels (Activity.Details) >= Activity.Medium then
+            for E in 1 .. 2 loop
+               declare
+                  T    : constant Vec3 := (if E = 1 then P1 else P2);
+                  Land : constant Vec3 := (if E = 1 then Dir else -Dir);
+                  Left : constant Vec3 := (if E = 1 then -Right else Right);
+                  Foot : constant Vec3 := T + Land * Real'Min (150.0, Len * 0.15) + Left * (Hw + 45.0);
+               begin
+                  Shapes.Rod (L.Objects, Foot, Foot + Up * 6.0, 0.07, (0.85, 0.85, 0.85));
+                  L.Socks.Append (Foot + Up * 6.0);
+               end;
+            end loop;
+         end if;
+      end;
    end Add_Runway;
 
    Runway_Radius : constant := 120_000.0;
+
+   Built_Details : Activity.Level := Activity.Off;   --  detail level the runway layer was built with
 
    procedure Build_Runways (L : in out Layer; Lat, Lon : Real) is
       Count : Natural := 0;
    begin
       Clear (L.Decals);
       Clear (L.Lights);
+      Clear (L.Objects);
+      L.Socks.Clear;
+      Built_Details := Activity.Levels (Activity.Details);
       Set_Origin (L, Lat, Lon);
       for A of Airports.All_Airports loop
          if A.First_Rwy /= 0 and then abs (A.Lat - Lat) < 1.2
@@ -202,6 +280,36 @@ package body Scenery is
                Add_Runway (L, Airports.All_Runways (I));
                Count := Count + 1;
             end loop;
+            --  rotating beacon (white / green) on a 25 m mast beside the first lit runway
+            declare
+               use type Activity.Level;
+               R : constant Airports.Runway := Airports.All_Runways (A.First_Rwy);
+            begin
+               if Built_Details >= Activity.Low and then R.Lighted
+                 and then To_String (A.Kind) in "medium_airport" | "large_airport"
+               then
+                  declare
+                     P1 : constant Vec3 := Local (L, R.Le.Lat, R.Le.Lon, 0.0);
+                     P2 : constant Vec3 := Local (L, R.He.Lat, R.He.Lon, 0.0);
+                     Dr : constant Vec3 := Normalize (P2 - P1);
+                     Rt : constant Vec3 := Normalize (Cross (Dr, (0.0, 0.0, 1.0)));
+                     M  : constant Vec3 := (P1 + P2) / 2.0 + Rt * (R.Width_M / 2.0 + 250.0);
+                     Lat_B, Lon_B : Real;
+                     H  : constant Real := abs (A.Lat * 1_291.23 + A.Lon * 7_823.31);
+                     Ph : constant Real := (H - Real'Floor (H)) * 0.99;    --  beacons do not turn in step
+                  begin
+                     Lat_B := L.Origin_Lat + M.Y / 110_540.0;
+                     Lon_B := L.Origin_Lon + M.X / (111_320.0 * Cos (L.Origin_Lat * Ada.Numerics.Pi / 180.0));
+                     declare
+                        Top : constant Vec3 := Local (L, Lat_B, Lon_B, Terrain.Sample_Elevation (Lat_B, Lon_B) + 25.0);
+                     begin
+                        Vertex (L.Lights, Top, (2.4, 1.0, 4.0 + Ph), (1.0, 1.0, 0.92));
+                        Vertex (L.Lights, Top, (2.4, 1.0, 5.0 + Ph), (0.15, 1.0, 0.35));
+                        Shapes.Rod (L.Objects, Top - (0.0, 0.0, 25.0), Top - (0.0, 0.0, 0.5), 0.6, (0.55, 0.56, 0.58));
+                     end;
+                  end;
+               end if;
+            end;
          end if;
       end loop;
       L.Dirty := True;
@@ -252,6 +360,7 @@ package body Scenery is
             Build_Runways (Pending_Runways, B_Lat, B_Lon);
             Pack (Pending_Runways.Decals);
             Pack (Pending_Runways.Lights);
+            Pack (Pending_Runways.Objects);
          exception
             when others =>
                Put_Line ("Scenery: runway rebuild failed");
@@ -992,15 +1101,29 @@ package body Scenery is
      ASCII.LF & "uniform mat4 u_vp; uniform mat4 u_model; uniform float u_night; uniform float u_time;" & ASCII.LF &
      "out vec3 v_color; out float v_fade;" & ASCII.LF &
      "void main() { vec4 w = u_model * vec4(a_pos, 1.0); float d = length(w.xyz);" &
-     --  blink: 1 = slow on/off, 2 = strobe (double flash), 3 = beacon (short red flash)
-     " float f = fract(u_time * 0.8);" &
-     " float blink = (a_size.z > 2.5) ? step(fract(u_time * 0.9 + 0.4), 0.14)" &
-     "   : (a_size.z > 1.5) ? max(step(f, 0.035), step(abs(f - 0.14), 0.02))" &
-     "   : (a_size.z > 0.5) ? step(0.5, fract(u_time * 0.75)) * 0.8 + 0.2 : 1.0;" &
+     --  a_size.z: blink mode (integer part) and phase (fraction).
+     --  0 steady, 1 slow on/off, 2 strobe (double flash), 3 anti-collision beacon (short red flash),
+     --  4/5 rotating airport beacon white/green beam, 6 PAPI unit, 7 sequenced approach flasher
+     " float mode = floor(a_size.z + 0.001); float ph = a_size.z - mode;" &
+     " float f = fract(u_time * 0.8); float blink = 1.0; vec3 col = a_color;" &
+     " vec2 to_cam = normalize(-w.xy + vec2(1e-4));" &
+     " if (mode == 1.0) blink = step(0.5, fract(u_time * 0.75)) * 0.8 + 0.2;" &
+     " else if (mode == 2.0) blink = max(step(f, 0.035), step(abs(f - 0.14), 0.02));" &
+     " else if (mode == 3.0) blink = step(fract(u_time * 0.9 + 0.4), 0.14);" &
+     " else if (mode == 4.0 || mode == 5.0) {" &
+     "   float a = (u_time * 0.2 + ph + (mode == 5.0 ? 0.5 : 0.0)) * 6.2831853;" &
+     "   blink = pow(max(dot(vec2(cos(a), sin(a)), to_cam), 0.0), 60.0) * 1.6 + 0.03; }" &
+     " else if (mode == 6.0) {" &
+     --  PAPI: a_color = (transition angle in degrees, approach direction x, y in the model frame)
+     "   vec3 ad = mat3(u_model) * vec3(a_color.g, a_color.b, 0.0);" &
+     "   float elev = degrees(asin(clamp(-w.z / max(d, 1.0), -1.0, 1.0)));" &
+     "   col = elev > a_color.r ? vec3(1.0, 1.0, 0.95) : vec3(1.0, 0.08, 0.04);" &
+     "   blink = smoothstep(0.80, 0.94, dot(normalize(ad.xy), to_cam)); }" &
+     " else if (mode == 7.0) blink = step(fract(u_time * 2.0 - ph), 0.06) * 1.5;" &
      --  kind 3: aircraft lights, seen from far away at night
      " bool plane = a_size.y > 2.5;" &
      " float bright = plane ? max(u_night, 0.3) : max(u_night, step(1.5, a_size.y));" &
-     " v_color = a_color * blink;" &
+     " v_color = col * blink;" &
      " v_fade = clamp(1.0 - d / (plane ? 80000.0 : 25000.0), 0.0, 1.0) * mix(0.35, 1.0, bright)" &
      "   * (a_size.y < 0.75 ? u_night : 1.0);" &
      " gl_PointSize = clamp(a_size.x * 2500.0 / max(d, 1.0), plane ? 3.5 : 1.5, 9.0 + 40.0 * step(1.5, a_size.y))" &
@@ -1017,6 +1140,18 @@ package body Scenery is
       Lit_Prog := Shaders.Build (Lit_VS, Lit_FS, "a_pos,a_normal,a_color");
       Decal_Prog := Shaders.Build (Decal_VS, Decal_FS, "a_pos,a_uvk,a_info");
       Light_Prog := Shaders.Build (Light_VS, Light_FS, "a_pos,a_size,a_color");
+      declare
+         B : Builder;
+         Orange : constant Vec3 := (0.95, 0.38, 0.05);
+         White  : constant Vec3 := (0.92, 0.92, 0.90);
+      begin
+         for K in 0 .. 4 loop
+            Shapes.Loft (B, ((0.72 * Real (K), 0.45 - 0.05 * Real (K), 0.45 - 0.05 * Real (K), 0.0),
+                             (0.72 * Real (K + 1), 0.40 - 0.05 * Real (K), 0.40 - 0.05 * Real (K), 0.0)),
+                         (if K mod 2 = 0 then Orange else White), 10);
+         end loop;
+         Upload (B, Sock_Mesh);
+      end;
       Lit_Model_Loc := Shaders.Loc (Lit_Prog, "u_model");
       Lit_Tint_Loc := Shaders.Loc (Lit_Prog, "u_tint");
       Light_Model_Loc := Shaders.Loc (Light_Prog, "u_model");
@@ -1058,14 +1193,19 @@ package body Scenery is
             Runway_Layer.Origin_Lon := Pending_Runways.Origin_Lon;
             Runway_Layer.Origin := Pending_Runways.Origin;
             Runway_Layer.To_ENU := Pending_Runways.To_ENU;
+            Clear (Runway_Layer.Objects);
             Runway_Layer.Decals.Packed := Pending_Runways.Decals.Packed;
             Runway_Layer.Lights.Packed := Pending_Runways.Lights.Packed;
+            Runway_Layer.Objects.Packed := Pending_Runways.Objects.Packed;
             Pending_Runways.Decals.Packed := null;
             Pending_Runways.Lights.Packed := null;
+            Pending_Runways.Objects.Packed := null;
+            Runway_Layer.Socks := Pending_Runways.Socks;
             Runway_Layer.Dirty := True;
          end if;
       elsif Geo.Distance (Cam_Lat, Cam_Lon, Runway_Layer.Origin_Lat, Runway_Layer.Origin_Lon)
           > Runway_Radius * 0.5
+        or else Activity."/=" (Activity.Levels (Activity.Details), Built_Details)
       then
          Runway_Busy := True;
          Runway_Builder.Build (Cam_Lat, Cam_Lon);
@@ -1103,6 +1243,41 @@ package body Scenery is
 
    function Model_Of (L : Layer) return Mat4 is (Render_Ctx.Model (L.Origin, Transpose (L.To_ENU)));
 
+   --  wind socks point downwind, hang down in calm air and fill out at 15 kt
+   procedure Draw_Socks is
+      L   : Layer renames Runway_Layer;
+      To_ECEF : constant Mat3 := Transpose (L.To_ENU);
+      Cam : constant Vec3 := Render_Ctx.Frame.Cam_ECEF;
+      T   : constant Real := Render_Ctx.Frame.Time_S;
+      Kt  : constant Real := Real'Min (Wind_Kt, 25.0);
+      I   : Natural := 0;
+   begin
+      for P of L.Socks loop
+         I := I + 1;
+         declare
+            Pos : constant Vec3 := L.Origin + To_ECEF * P;
+         begin
+            if Length (Pos - Cam) < 4_000.0 then
+               declare
+                  Ph    : constant Real := Real (I) * 1.7;
+                  Gusty : constant Real := Real'Max (0.0, Gust_Kt - Wind_Kt);
+                  Sway  : constant Real := (0.05 + 0.01 * Gusty) * Sin (T * 1.9 + Ph) + 0.03 * Sin (T * 4.3 + Ph);
+                  Psi   : constant Real := (Wind_From_Deg + 180.0) * Ada.Numerics.Pi / 180.0 + Sway;
+                  Droop : constant Real := (1.0 - Real'Min (Kt, 15.0) / 15.0) * 1.35
+                    + 0.04 * Sin (T * 2.7 + Ph) * Real'Min (Kt, 10.0) / 10.0;
+                  X : constant Vec3 := (Sin (Psi) * Cos (Droop), Cos (Psi) * Cos (Droop), -Sin (Droop));
+                  Y : constant Vec3 := Normalize (Cross ((0.0, 0.0, 1.0), X));
+                  Z : constant Vec3 := Cross (X, Y);
+                  M : constant Mat3 := ((X.X, Y.X, Z.X), (X.Y, Y.Y, Z.Y), (X.Z, Y.Z, Z.Z));
+               begin
+                  Shaders.Set (Lit_Model_Loc, Render_Ctx.Model (Pos, To_ECEF * M));
+                  Draw (Sock_Mesh);
+               end;
+            end if;
+         end;
+      end loop;
+   end Draw_Socks;
+
    procedure Draw is
    begin
       --  ground decals: pulled toward the camera in depth so they win over terrain
@@ -1121,6 +1296,7 @@ package body Scenery is
          Draw (L.M_Objects);
          Draw (L.M_Lines, GL_LINES);
       end loop;
+      Draw_Socks;
    end Draw;
 
    procedure Begin_Lit (Model : Mat4) is

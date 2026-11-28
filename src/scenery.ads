@@ -78,6 +78,9 @@ package Scenery is
    --  because OSM maps the pylons as tall buildings.  Safe to call from worker tasks.
    function Hand_Modelled (Lat, Lon : Real) return Boolean;
 
+   --  surface wind for the wind socks (set every frame from the weather)
+   Wind_From_Deg, Wind_Kt, Gust_Kt : Real := 0.0;
+
    --  0 = day, 1 = night (controls light intensity)
    Night_Factor : Real := 0.0;
 end Scenery;

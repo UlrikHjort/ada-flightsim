@@ -46,7 +46,7 @@ package body Activity is
          when Bridge_Traffic => "Trains and cars on the Øresund Bridge",
          when Ships          => "Ferries and ships",
          when Road_Traffic   => "Cars on the roads",
-         when Details        => "Airport details (beacons, approach lights, wind socks)");
+         when Details        => "Airport details and effects");
 
    function Path return String is
       Home : constant String :=

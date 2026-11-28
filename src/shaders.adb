@@ -1,3 +1,4 @@
+with Render_Ctx;
 -- ***************************************************************************
 --                      Ada Flight Simulator - Shaders
 --
@@ -140,4 +141,13 @@ package body Shaders is
    begin
       Uniform_1i (Loc (Program, Name), GLint (V));
    end Set_Int;
+   procedure Set_Water_Uniforms (Program : GLuint) is
+      F : Render_Ctx.Frame_State renames Render_Ctx.Frame;
+   begin
+      Set (Program, "u_zenith", Float (F.Sky_Zenith.X), Float (F.Sky_Zenith.Y), Float (F.Sky_Zenith.Z));
+      Set (Program, "u_time", Float (F.Time_S));
+      Uniform_2f (Loc (Program, "u_cloud_offset"), GLfloat (F.Cloud_E), GLfloat (F.Cloud_N));
+      Set (Program, "u_cloud_z", Float (F.Cloud_Z));
+      Set (Program, "u_cloud_cover", Float (F.Cloud_Cover));
+   end Set_Water_Uniforms;
 end Shaders;

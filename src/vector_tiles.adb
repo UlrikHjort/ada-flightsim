@@ -1173,15 +1173,13 @@ package body Vector_Tiles is
    function Model_Of (T : Tile) return Mat4 is (Render_Ctx.Model (T.Center, Transpose (T.To_ENU)));
 
    procedure Draw is
-      F : Render_Ctx.Frame_State renames Render_Ctx.Frame;
    begin
       if not Enabled then
          return;
       end if;
       --  water and airport surfaces lie on the ground: pulled forward in depth
       Set_Common (Water_Prog);
-      Shaders.Set (Water_Prog, "u_zenith", Float (F.Sky_Zenith.X), Float (F.Sky_Zenith.Y), Float (F.Sky_Zenith.Z));
-      Shaders.Set (Water_Prog, "u_time", Float (F.Time_S));
+      Shaders.Set_Water_Uniforms (Water_Prog);
       Shaders.Set (Water_Prog, "u_night", Float (Night));
       Enable (GL_POLYGON_OFFSET_FILL);
       Polygon_Offset (-1.0, -4.0);

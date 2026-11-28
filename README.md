@@ -145,6 +145,16 @@ left out for now.
   there.
 * Masthead, side and stern lights and lit decks at night.
 
+### Airport details and effects
+
+* Low: rotating white/green airport beacons, and PAPI lights at every lit
+  runway end. They show two white and two red on a 3° approach, all white when
+  too high and all red when too low.
+* Medium: 900 m approach lights with crossbar and sequenced flashers (the
+  "rabbit") on runways of 2 km and more, and wind socks at the thresholds that
+  point downwind and fill out with the METAR wind and gusts.
+* High: the clouds are reflected in the sea and lakes.
+
 ### Joystick
 
 The Linux joystick API (`/dev/input/js*`) is read directly. The simulator

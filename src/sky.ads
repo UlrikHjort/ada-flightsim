@@ -47,5 +47,8 @@ package Sky is
    --  Cloud layers (transparent, after opaque scene)
    procedure Draw_Clouds (W : Weather.Conditions; Cam_Lat, Cam_Lon, Cam_Alt : Real);
 
+   --  lowest cloud layer into Render_Ctx.Frame for the water reflections (Enabled: detail level)
+   procedure Set_Reflection (W : Weather.Conditions; Cam_Lat, Cam_Lon, Cam_Alt : Real; Enabled : Boolean);
+
    Night : Real := 0.0;   --  0 day .. 1 night (set by Set_Lighting)
 end Sky;

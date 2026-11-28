@@ -705,6 +705,7 @@ package body Sim is
          Frame.Width := Width;
          Frame.Height := Height;
          Sky.Set_Lighting (Wx, Sun, G.Lat, G.Lon, G.Alt);
+         Sky.Set_Reflection (Wx, G.Lat, G.Lon, G.Alt, Activity."=" (Activity.Levels (Activity.Details), Activity.High));
          if Lightning > 0.01 then
             Frame.Ambient := Frame.Ambient + Vec3'(0.75, 0.8, 1.0) * Lightning;
             Frame.Fog_Color := Frame.Fog_Color + Vec3'(0.45, 0.48, 0.6) * Lightning;
@@ -712,6 +713,9 @@ package body Sim is
          end if;
          Scenery.Night_Factor := Sky.Night;
          Scenery.Set_Date (Clock_J2000);
+         Scenery.Wind_From_Deg := Wx.Wind_From;
+         Scenery.Wind_Kt := Wx.Wind_Kt;
+         Scenery.Gust_Kt := Wx.Gust_Kt;
          Terrain.Night := Sky.Night;
          Vector_Tiles.Night := Sky.Night;
 

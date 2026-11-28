@@ -55,11 +55,26 @@ package Shaders is
      "  float f = 1.0 - exp(-pow(d / u_fog_dist, 1.6) * 3.0);" & ASCII.LF &
      "  return mix(c, u_fog_color, clamp(f, 0.0, 1.0)); }" & ASCII.LF;
 
+   --  Cloud noise shared by the cloud layers and the water reflections: integer hash
+   --  (identical to Sky.H01 on the CPU), value noise and 5-octave fbm.
+   Cloud_Noise_GLSL : constant String :=
+     "float cloud_h01(ivec2 q) { uvec2 p = uvec2(q) * uvec2(1597334673u, 3812015801u);" &
+     " uint n = (p.x ^ p.y) * 1597334673u; return float(n >> 8u) / 16777216.0; }" & ASCII.LF &
+     "float cloud_noise(vec2 p) { vec2 fl = floor(p); ivec2 i = ivec2(fl); vec2 f = p - fl; f = f*f*(3.0-2.0*f);" &
+     " return mix(mix(cloud_h01(i), cloud_h01(i+ivec2(1,0)), f.x), mix(cloud_h01(i+ivec2(0,1)), cloud_h01(i+ivec2(1,1)), f.x), f.y); }" &
+     ASCII.LF &
+     "float cloud_fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * cloud_noise(p);" &
+     " p = p * 2.03 + vec2(17.1, 9.3); a *= 0.5; } return s / 0.96875; }" & ASCII.LF;
+
    --  Shared water shading (terrain sea pixels and OSM water polygons look the same).
-   --  Requires Fog_GLSL first and uniforms u_sun, u_sun_color, u_ambient, u_zenith, u_time.
+   --  Requires Fog_GLSL first and uniforms u_sun, u_sun_color, u_ambient, u_zenith, u_time;
+   --  declares u_cloud_offset, u_cloud_z, u_cloud_cover (lowest cloud layer, reflected).
+   --  Set the water uniforms with Set_Water_Uniforms.
    --  wave: world-fixed metres (pattern repeats every 4096 m); world: camera-relative position.
    Water_GLSL : constant String :=
-     "uniform vec3 u_zenith; uniform float u_time;" & ASCII.LF &
+     Cloud_Noise_GLSL &
+     "uniform vec3 u_zenith; uniform float u_time;" &
+     " uniform vec2 u_cloud_offset; uniform float u_cloud_z; uniform float u_cloud_cover;" & ASCII.LF &
      "const float WTP = 6.2831853 / 4096.0;" & ASCII.LF &
      "vec2 wave_slope(vec2 p) { vec2 s = vec2(0.0);" &
      --  metres per pixel: waves shorter than ~2 pixels fade out instead of aliasing into rings
@@ -77,7 +92,16 @@ package Shaders is
      " float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, view), 0.0), 5.0);" &
      " vec3 r = reflect(-view, n);" &
      " vec3 sky = mix(u_fog_color, u_zenith, clamp(r.z * 2.5, 0.0, 1.0));" &
+     --  the lowest cloud layer seen along the reflected ray
+     " if (u_cloud_cover > 0.0 && r.z > 0.03) { float t = (u_cloud_z - world.z) / r.z;" &
+     "   if (t > 0.0 && t < 60000.0) { vec2 q = (world.xy + r.xy * t + u_cloud_offset) / 2500.0;" &
+     "     float th = 0.62 - 0.35 * u_cloud_cover; float a = smoothstep(th, th + 0.10, cloud_fbm(q));" &
+     "     if (u_cloud_cover > 0.97) a = max(a, 0.92);" &
+     "     vec3 cc = vec3(0.85) * (u_ambient * 1.35 + u_sun_color * (0.25 + 0.75 * max(u_sun.z, 0.0)) * 0.85);" &
+     "     sky = mix(sky, cc, a * 0.85 * (1.0 - smoothstep(30000.0, 60000.0, t))); } }" &
      " vec3 deep = vec3(0.015, 0.06, 0.08) * (u_ambient * 1.5 + u_sun_color * max(u_sun.z, 0.0));" &
      " float spec = pow(max(dot(r, u_sun), 0.0), 120.0) * 0.9 * step(0.0, u_sun.z);" &
      " return mix(deep, sky, fres) + u_sun_color * spec; }" & ASCII.LF;
+   --  u_zenith, u_time and the cloud reflection uniforms from Render_Ctx.Frame
+   procedure Set_Water_Uniforms (Program : GLuint);
 end Shaders;

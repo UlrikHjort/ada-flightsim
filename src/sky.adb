@@ -257,16 +257,9 @@ package body Sky is
      "uniform vec2 u_offset; uniform float u_cover; uniform float u_h; uniform vec3 u_sun; uniform vec3 u_sun_color;" &
      " uniform vec3 u_ambient; uniform float u_radius; uniform float u_slice_alpha;" & ASCII.LF &
      "in vec3 v_world; out vec4 frag;" & ASCII.LF &
-     --  integer hash, identical to Sky.H01 on the CPU
-     "float h01(ivec2 q) { uvec2 p = uvec2(q) * uvec2(1597334673u, 3812015801u);" &
-     " uint n = (p.x ^ p.y) * 1597334673u; return float(n >> 8u) / 16777216.0; }" & ASCII.LF &
-     "float noise(vec2 p) { vec2 fl = floor(p); ivec2 i = ivec2(fl); vec2 f = p - fl; f = f*f*(3.0-2.0*f);" &
-     " return mix(mix(h01(i), h01(i+ivec2(1,0)), f.x), mix(h01(i+ivec2(0,1)), h01(i+ivec2(1,1)), f.x), f.y); }" &
-     ASCII.LF &
-     "float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * noise(p);" &
-     " p = p * 2.03 + vec2(17.1, 9.3); a *= 0.5; } return s / 0.96875; }" & ASCII.LF &
+     Shaders.Cloud_Noise_GLSL &
      "void main() { vec2 p = (v_world.xy + u_offset) / 2500.0;" &
-     " float n = fbm(p);" &
+     " float n = cloud_fbm(p);" &
      " float thr = 0.62 - 0.35 * u_cover + 0.10 * pow(2.0 * abs(u_h - 0.45), 2.0);" &
      " float a = smoothstep(thr, thr + 0.10, n); if (u_cover > 0.97) a = max(a, 0.92);" &
      " float edge = 1.0 - smoothstep(u_radius * 0.6, u_radius, length(v_world.xy));" &
@@ -387,4 +380,23 @@ package body Sky is
    end Draw_Clouds;
 
    function Inside_Cloud (W : Weather.Conditions; Lat, Lon, Alt : Real) return Real renames In_Cloud;
+
+   procedure Set_Reflection (W : Weather.Conditions; Cam_Lat, Cam_Lon, Cam_Alt : Real; Enabled : Boolean) is
+      E, N : Real;
+   begin
+      Frame.Cloud_Cover := 0.0;
+      if not Enabled then
+         return;
+      end if;
+      for I in 1 .. W.N_Layers loop
+         if Cover_Of (W.Layers (I)) > 0.0 then
+            Cloud_Offset (W, Cam_Lat, Cam_Lon, E, N);
+            Frame.Cloud_E := E;
+            Frame.Cloud_N := N;
+            Frame.Cloud_Z := W.Station_Elev + W.Layers (I).Base_M + 0.45 * Thickness (W.Layers (I)) - Cam_Alt;
+            Frame.Cloud_Cover := Cover_Of (W.Layers (I));
+            return;          --  the lowest layer comes first in a METAR
+         end if;
+      end loop;
+   end Set_Reflection;
 end Sky;

@@ -916,8 +916,7 @@ package body Terrain is
       Shaders.Set_Int (Program, "u_tex", 0);
       Shaders.Set_Int (Program, "u_lights", 1);
       Shaders.Set (Program, "u_night", Float (Night));
-      Shaders.Set (Program, "u_zenith", Float (F.Sky_Zenith.X), Float (F.Sky_Zenith.Y), Float (F.Sky_Zenith.Z));
-      Shaders.Set (Program, "u_time", Float (F.Time_S));
+      Shaders.Set_Water_Uniforms (Program);
       Active_Texture (GL_TEXTURE0);
       for T of Draw_List loop
          Shaders.Set (Program, "u_model", Model (T.Center));

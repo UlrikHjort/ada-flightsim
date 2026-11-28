@@ -390,7 +390,10 @@ package body Menus is
       G.Attach (Lb, 0, Row, 2, 1);
       G.Attach (Label ("<small>Live traffic is real-time ADS-B data from adsb.lol (needs internet): it shows what"
                        & ASCII.LF & "is flying right now, whatever date and time the simulator is set to."
-                       & ASCII.LF & "Low, medium and high show aircraft within 25, 60 and 120 nm.</small>", True),
+                       & ASCII.LF & "Low, medium and high show aircraft within 25, 60 and 120 nm."
+                       & ASCII.LF & "Airport details: low = rotating beacons and PAPI lights; medium adds approach"
+                       & ASCII.LF & "lights with sequenced flashers and wind socks; high adds clouds reflected in water.</small>",
+                       True),
                 0, Row + 1, 2, 1);
 
       W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
