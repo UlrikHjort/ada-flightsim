@@ -39,6 +39,7 @@ with Ada.Real_Time;             use Ada.Real_Time;
 with Ada.Environment_Variables;
 with GNAT.OS_Lib;
 with Capture;
+with Activity;
 with Vector_Tiles;
 with Gdk.Event;
 with Gdk.Types;                 use type Gdk.Types.Gdk_Key_Type;
@@ -166,11 +167,13 @@ procedure Flightsim is
                 & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit] [--pos LAT,LON[,HDG]]"
                 & " [--aircraft c172|f16] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
                 & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--no-panel]"
+                & " [--traffic air=LEVEL,bridge=..,ships=..,roads=..,details=..,labels=yes|no]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
 
    I : Positive := 1;
 begin
+   Activity.Load;      --  saved traffic levels; --traffic overrides them
    while I <= Argument_Count loop
       declare
          A : constant String := Argument (I);
@@ -246,6 +249,15 @@ begin
                Cfg.Orbit_Az := Long_Float'Value (V (V'First .. C1 - 1));
                Cfg.Orbit_El := Long_Float'Value (V (C1 + 1 .. C2 - 1));
                Cfg.Orbit_Dist := Long_Float'Value (V (C2 + 1 .. V'Last));
+            end;
+         elsif A = "--traffic" then
+            declare
+               Err : constant String := Activity.Apply (Next);
+            begin
+               if Err /= "" then
+                  Put_Line ("--traffic: " & Err);
+                  GNAT.OS_Lib.OS_Exit (1);
+               end if;
             end;
          elsif A = "--no-osm" then
             Cfg.No_OSM := True;

@@ -23,12 +23,12 @@
 -- WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 -- ***************************************************************************
 
-with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
 with Ada.Strings.Unbounded;  use Ada.Strings.Unbounded;
 with GL;
 with Meshes;     use Meshes;
 with Render_Ctx;
 with Scenery;
+with Shapes;     use Shapes;
 
 package body Plane_Model is
 
@@ -44,70 +44,6 @@ package body Plane_Model is
    Viper_D : constant Vec3 := (0.46, 0.49, 0.53);
    Canopy  : constant Vec3 := (0.30, 0.26, 0.14);
    Nozzle  : constant Vec3 := (0.22, 0.21, 0.20);
-
-   function Axis_Rot (Axis : Vec3; Angle : Real) return Mat3 is
-      C : constant Real := Cos (Angle);
-      S : constant Real := Sin (Angle);
-      T : constant Real := 1.0 - C;
-      X : Real renames Axis.X;
-      Y : Real renames Axis.Y;
-      Z : Real renames Axis.Z;
-   begin
-      return ((T * X * X + C, T * X * Y - S * Z, T * X * Z + S * Y),
-              (T * X * Y + S * Z, T * Y * Y + C, T * Y * Z - S * X),
-              (T * X * Z - S * Y, T * Y * Z + S * X, T * Z * Z + C));
-   end Axis_Rot;
-
-   procedure Rod (B : in out Builder; P1, P2 : Vec3; R : Real; Color : Vec3) is
-      D   : constant Vec3 := P2 - P1;
-      Dir : constant Vec3 := Normalize (D);
-      Ref : constant Vec3 := (if abs Dir.Z < 0.9 then (0.0, 0.0, 1.0) else (1.0, 0.0, 0.0));
-      S1  : constant Vec3 := Normalize (Cross (Dir, Ref));
-      S2  : constant Vec3 := Cross (Dir, S1);
-      M   : constant Mat3 := ((Dir.X, S1.X, S2.X), (Dir.Y, S1.Y, S2.Y), (Dir.Z, S1.Z, S2.Z));
-   begin
-      Box (B, (P1 + P2) / 2.0, (Length (D) / 2.0, R, R), Color, M);
-   end Rod;
-
-   --  Lofted body: elliptical cross-sections (x, half-width, half-height, centre z)
-   type Section is record
-      X, Ry, Rz, Zc : Real;
-   end record;
-   type Section_Array is array (Positive range <>) of Section;
-
-   procedure Loft (B : in out Builder; S : Section_Array; Color : Vec3; Sides : Positive := 10) is
-      function P (Sec : Section; K : Natural) return Vec3 is
-         A : constant Real := 2.0 * Pi * Real (K) / Real (Sides);
-      begin
-         return (Sec.X, Sec.Ry * Cos (A), Sec.Zc + Sec.Rz * Sin (A));
-      end P;
-   begin
-      for I in S'First .. S'Last - 1 loop
-         for K in 0 .. Sides - 1 loop
-            Quad (B, P (S (I), K), P (S (I), K + 1), P (S (I + 1), K + 1), P (S (I + 1), K), Color);
-         end loop;
-      end loop;
-      --  end caps
-      for K in 0 .. Sides - 1 loop
-         Triangle (B, (S (S'First).X, 0.0, S (S'First).Zc), P (S (S'First), K + 1), P (S (S'First), K), Color);
-         Triangle (B, (S (S'Last).X, 0.0, S (S'Last).Zc), P (S (S'Last), K), P (S (S'Last), K + 1), Color);
-      end loop;
-   end Loft;
-
-   --  Thin plate from a planform quad (A B C D in order) at the given thickness
-   procedure Plate (B : in out Builder; A, Bp, C, D : Vec3; Thick : Real; Color : Vec3; Normal : Vec3) is
-      H : constant Vec3 := Normal * (Thick / 2.0);
-   begin
-      Quad (B, A - H, Bp - H, C - H, D - H, Color);
-      Quad (B, D + H, C + H, Bp + H, A + H, Color);
-      Quad (B, A - H, A + H, Bp + H, Bp - H, Color);
-      Quad (B, Bp - H, Bp + H, C + H, C - H, Color);
-      Quad (B, C - H, C + H, D + H, D - H, Color);
-      Quad (B, D - H, D + H, A + H, A - H, Color);
-   end Plate;
-
-   Up_N   : constant Vec3 := (0.0, 0.0, -1.0);
-   Side_N : constant Vec3 := (0.0, 1.0, 0.0);
 
    type Part_Kind is (Fuselage, Prop, Lights, Gear, Flame,
                       Aileron_L, Aileron_R, Flap_L, Flap_R, Elevator_L, Elevator_R, Rudder_M);
@@ -178,14 +114,14 @@ package body Plane_Model is
       Box (B, (0.0, 0.0, 0.0), (0.03, 0.95, 0.07), Dark);
       Upload (B, C172 (Prop));
 
-      --  navigation / anti-collision lights  (a1 = size, intensity, blink)
+      --  navigation / anti-collision lights  (a1 = size, kind 3 = aircraft light, blink 2 strobe / 3 beacon)
       Clear (B);
-      Vertex (B, (-0.1, -5.6, -1.12), (0.25, 1.0, 0.0), (1.0, 0.1, 0.05));
-      Vertex (B, (-0.1, 5.6, -1.12), (0.25, 1.0, 0.0), (0.1, 1.0, 0.2));
-      Vertex (B, (-4.75, 0.0, -1.85), (0.2, 1.0, 0.0), (1.0, 1.0, 1.0));
-      Vertex (B, (-0.15, -5.62, -1.1), (0.35, 1.0, 1.0), (1.0, 1.0, 1.0));
-      Vertex (B, (-0.15, 5.62, -1.1), (0.35, 1.0, 1.0), (1.0, 1.0, 1.0));
-      Vertex (B, (-4.3, 0.0, -1.95), (0.3, 1.0, 1.0), (1.0, 0.15, 0.05));
+      Vertex (B, (-0.1, -5.6, -1.12), (0.25, 3.0, 0.0), (1.0, 0.1, 0.05));
+      Vertex (B, (-0.1, 5.6, -1.12), (0.25, 3.0, 0.0), (0.1, 1.0, 0.2));
+      Vertex (B, (-4.75, 0.0, -1.85), (0.2, 3.0, 0.0), (1.0, 1.0, 1.0));
+      Vertex (B, (-0.15, -5.62, -1.1), (0.35, 3.0, 2.0), (1.0, 1.0, 1.0));
+      Vertex (B, (-0.15, 5.62, -1.1), (0.35, 3.0, 2.0), (1.0, 1.0, 1.0));
+      Vertex (B, (-4.3, 0.0, -1.95), (0.3, 3.0, 3.0), (1.0, 0.15, 0.05));
       Upload (B, C172 (Lights));
    end Build_C172;
 
@@ -257,10 +193,10 @@ package body Plane_Model is
       Upload (B, F16 (Gear));
 
       Clear (B);
-      Vertex (B, (-2.3, -5.0, 0.0), (0.25, 1.0, 0.0), (1.0, 0.1, 0.05));
-      Vertex (B, (-2.3, 5.0, 0.0), (0.25, 1.0, 0.0), (0.1, 1.0, 0.2));
-      Vertex (B, (-7.25, 0.0, -3.4), (0.25, 1.0, 1.0), (1.0, 1.0, 1.0));
-      Vertex (B, (-1.0, 0.0, -0.75), (0.25, 1.0, 1.0), (1.0, 0.15, 0.05));
+      Vertex (B, (-2.3, -5.0, 0.0), (0.25, 3.0, 0.0), (1.0, 0.1, 0.05));
+      Vertex (B, (-2.3, 5.0, 0.0), (0.25, 3.0, 0.0), (0.1, 1.0, 0.2));
+      Vertex (B, (-7.25, 0.0, -3.4), (0.25, 3.0, 2.0), (1.0, 1.0, 1.0));
+      Vertex (B, (-1.0, 0.0, -0.75), (0.25, 3.0, 3.0), (1.0, 0.15, 0.05));
       Upload (B, F16 (Lights));
 
       --  afterburner flame: bright points (intensity 2 = visible in daylight)
@@ -323,4 +259,20 @@ package body Plane_Model is
       end if;
       Scenery.End_Lights;
    end Draw;
+   procedure Draw_Static (Shape : Static_Shape; Pos : Vec3; Body_To_ECEF : Mat3; Gear_Down : Boolean) is
+      Parts : constant Shape_Meshes := (if Shape = Fighter then F16 else C172);
+      Hinge : constant Hinge_Array := (if Shape = Fighter then F16_Hinge else C172_Hinge);
+   begin
+      for K in Part_Kind loop
+         if K not in Lights | Flame and then (K /= Gear or else Gear_Down) then
+            Scenery.Begin_Lit (Render_Ctx.Model (Pos + Body_To_ECEF * Hinge (K), Body_To_ECEF));
+            Draw (Parts (K));
+         end if;
+      end loop;
+   end Draw_Static;
+
+   procedure Draw_Static_Lights (Shape : Static_Shape) is
+   begin
+      Draw ((if Shape = Fighter then F16 (Lights) else C172 (Lights)), GL.GL_POINTS);
+   end Draw_Static_Lights;
 end Plane_Model;

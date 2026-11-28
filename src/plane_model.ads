@@ -32,4 +32,10 @@ package Plane_Model is
    procedure Init_GL;
    --  Body_To_ECEF: rotation body -> ECEF; Pos: CG position in ECEF
    procedure Draw (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real);
+
+   --  Other aircraft (live traffic) in the same shapes, surfaces neutral
+   type Static_Shape is (Light_Single, Fighter);
+   procedure Draw_Static (Shape : Static_Shape; Pos : Vec3; Body_To_ECEF : Mat3; Gear_Down : Boolean);
+   --  their light points (nav, strobes, beacon); call inside Scenery.Begin_Lights / End_Lights
+   procedure Draw_Static_Lights (Shape : Static_Shape);
 end Plane_Model;

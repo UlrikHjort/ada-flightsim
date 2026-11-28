@@ -49,6 +49,7 @@ with HUD_Layer;
 with Joystick;
 with Sound;
 with Capture;
+with Traffic;
 with Render_Ctx;   use Render_Ctx;
 
 package body Sim is
@@ -244,6 +245,7 @@ package body Sim is
          Sound.Start;
       end if;
       Scenery.Load_Scenery (To_String (C.Data_Dir), To_String (C.Cache_Dir));
+      Traffic.Start;
    end Init;
 
    procedure Reset_Aircraft is
@@ -390,6 +392,7 @@ package body Sim is
       Scenery.Init_GL;
       Sky.Init_GL;
       Plane_Model.Init_GL;
+      Traffic.Init_GL;
       Vector_Tiles.Init_GL;
       Precip.Init_GL;
       HUD_Layer.Init_GL;
@@ -540,7 +543,7 @@ package body Sim is
       --  screenshot mode: shoot when the scenery around the camera has finished loading
       if Shot_Mode and then not Loading and then not Shot_Taken then
          Shot_Wait := Shot_Wait + Dt;
-         if Terrain.Tiles_Pending = 0 and then Vector_Tiles.Tiles_Pending = 0 then
+         if Terrain.Tiles_Pending = 0 and then Vector_Tiles.Tiles_Pending = 0 and then Traffic.Settled then
             Shot_Ready := Shot_Ready + 1;
          else
             Shot_Ready := 0;
@@ -551,6 +554,9 @@ package body Sim is
             Shot_Drawn := Shot_Drawn + 1;
             if Shot_Drawn = 3 then
                Capture.Request_Screenshot (To_String (Cfg.Shot_Path));
+               if Traffic.Status /= "" then
+                  Put_Line (Traffic.Status);
+               end if;
                Shot_Taken := True;
             end if;
          end if;
@@ -708,6 +714,7 @@ package body Sim is
             Vector_Tiles.Update (G.Lat, G.Lon, Real'Max (Plane.AGL, 0.0));
             T2 := Clock;
             Scenery.Update (G.Lat, G.Lon);
+            Traffic.Update (G.Lat, G.Lon, Wx.QNH_HPa, Last_Dt);
             Update_Ms := (Float (To_Duration (T1 - T0)) * 1000.0, Float (To_Duration (T2 - T1)) * 1000.0,
                           Float (To_Duration (Clock - T2)) * 1000.0);
          end;
@@ -734,11 +741,13 @@ package body Sim is
                Terrain.Draw;
                Vector_Tiles.Draw;
                Scenery.Draw;
+               Traffic.Draw;
                if View /= Cockpit then
                   Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
                end if;
                Scenery.Draw_Lights;
                Vector_Tiles.Draw_Lights;
+               Traffic.Draw_Lights;
                Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
                if Pass = 2 then
                   Precip.Draw (Wx, G.Lat, G.Lon, G.Alt, (Plane.V_NED.Y, Plane.V_NED.X, -Plane.V_NED.Z));

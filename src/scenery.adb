@@ -793,11 +793,13 @@ package body Scenery is
 
    Lit_FS : constant String :=
      Shaders.Fog_GLSL &
-     "uniform vec3 u_sun; uniform vec3 u_sun_color; uniform vec3 u_ambient;" & ASCII.LF &
+     "uniform vec3 u_sun; uniform vec3 u_sun_color; uniform vec3 u_ambient; uniform vec3 u_tint;" & ASCII.LF &
      "in vec3 v_normal; in vec3 v_color; in vec3 v_world; out vec4 frag;" & ASCII.LF &
      "void main() { vec3 n = normalize(v_normal); if (!gl_FrontFacing) n = -n;" &
      " float d = max(dot(n, u_sun), 0.0);" &
-     " vec3 c = v_color * (u_ambient + u_sun_color * d * 0.9);" &
+     --  magenta marks parts painted in the per-object tint (airline tail colours)
+     " vec3 base = (v_color.r > 0.99 && v_color.g < 0.01 && v_color.b > 0.99) ? u_tint : v_color;" &
+     " vec3 c = base * (u_ambient + u_sun_color * d * 0.9);" &
      " frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
 
    Decal_VS : constant String :=
@@ -867,11 +869,19 @@ package body Scenery is
      ASCII.LF & "uniform mat4 u_vp; uniform mat4 u_model; uniform float u_night; uniform float u_time;" & ASCII.LF &
      "out vec3 v_color; out float v_fade;" & ASCII.LF &
      "void main() { vec4 w = u_model * vec4(a_pos, 1.0); float d = length(w.xyz);" &
-     " float blink = (a_size.z > 0.5) ? step(0.5, fract(u_time * 0.75)) * 0.8 + 0.2 : 1.0;" &
-     " float bright = max(u_night, step(1.5, a_size.y));" &
-     " v_color = a_color * blink; v_fade = clamp(1.0 - d / 25000.0, 0.0, 1.0) * mix(0.35, 1.0, bright)" &
+     --  blink: 1 = slow on/off, 2 = strobe (double flash), 3 = beacon (short red flash)
+     " float f = fract(u_time * 0.8);" &
+     " float blink = (a_size.z > 2.5) ? step(fract(u_time * 0.9 + 0.4), 0.14)" &
+     "   : (a_size.z > 1.5) ? max(step(f, 0.035), step(abs(f - 0.14), 0.02))" &
+     "   : (a_size.z > 0.5) ? step(0.5, fract(u_time * 0.75)) * 0.8 + 0.2 : 1.0;" &
+     --  kind 3: aircraft lights, seen from far away at night
+     " bool plane = a_size.y > 2.5;" &
+     " float bright = plane ? max(u_night, 0.3) : max(u_night, step(1.5, a_size.y));" &
+     " v_color = a_color * blink;" &
+     " v_fade = clamp(1.0 - d / (plane ? 80000.0 : 25000.0), 0.0, 1.0) * mix(0.35, 1.0, bright)" &
      "   * (a_size.y < 0.75 ? u_night : 1.0);" &
-     " gl_PointSize = clamp(a_size.x * 2500.0 / max(d, 1.0), 1.5, 9.0 + 40.0 * step(1.5, a_size.y)) * mix(0.6, 1.0, bright);" &
+     " gl_PointSize = clamp(a_size.x * 2500.0 / max(d, 1.0), plane ? 3.5 : 1.5, 9.0 + 40.0 * step(1.5, a_size.y))" &
+     "   * mix(0.6, 1.0, bright);" &
      " gl_Position = u_vp * w; }";
 
    Light_FS : constant String :=
@@ -990,7 +1000,19 @@ package body Scenery is
    begin
       Set_Common (Lit_Prog);
       Shaders.Set (Lit_Prog, "u_model", Model);
+      Shaders.Set (Lit_Prog, "u_tint", 0.9, 0.9, 0.92);
    end Begin_Lit;
+
+   procedure Set_Tint (C : Vec3) is
+   begin
+      Shaders.Set (Lit_Prog, "u_tint", Float (C.X), Float (C.Y), Float (C.Z));
+   end Set_Tint;
+
+   procedure Set_Light_Model (Model : Mat4; Time_Offset : Real) is
+   begin
+      Shaders.Set (Light_Prog, "u_model", Model);
+      Shaders.Set (Light_Prog, "u_time", Float (Render_Ctx.Frame.Time_S + Time_Offset));
+   end Set_Light_Model;
 
    procedure Begin_Lights (Model : Mat4) is
    begin

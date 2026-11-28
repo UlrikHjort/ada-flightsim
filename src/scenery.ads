@@ -49,9 +49,15 @@ package Scenery is
 
    --  Shared shaders for other renderers (aircraft model etc.)
    procedure Begin_Lit (Model : Mat4);      --  lit (pos, normal, colour) meshes
-   --  Light points: a1 = (size, kind, blink).  kind 1: normal (dimmed by day),
-   --  2: always bright (afterburner), 0.5: only at night (street lights)
+   --  colour for vertices painted magenta (1, 0, 1), after Begin_Lit
+   procedure Set_Tint (C : Vec3);
+   --  Light points: a1 = (size, kind, blink).  blink 0 steady, 1 slow, 2 strobe, 3 beacon.
+   --  kind 1: normal (dimmed by day),
+   --  2: always bright (afterburner), 0.5: only at night (street lights),
+   --  3: aircraft lights (visible to 80 km at night)
    procedure Begin_Lights (Model : Mat4);   --  light points; call End_Lights after
+   --  between Begin_Lights and End_Lights: next object, with its own blink phase
+   procedure Set_Light_Model (Model : Mat4; Time_Offset : Real);
    procedure End_Lights;
    procedure Begin_Decal (Model : Mat4);    --  runway/taxiway/apron decals; call End_Decal after
    procedure End_Decal;

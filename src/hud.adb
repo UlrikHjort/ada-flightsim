@@ -39,6 +39,8 @@ with Vector_Tiles;
 with Weather;
 with Joystick;
 with Nav; use type Nav.Station_Kind;
+with Traffic;
+with Activity;
 with Geo;
 with Airports; use type Airports.Navaid_Kind;
 with Sound;
@@ -942,6 +944,39 @@ package body HUD is
             Set_Dash (Cr, (1 .. 0 => 0.0), 0.0);
          end;
       end if;
+      --  live traffic (TCAS style: relative altitude in hundreds of feet)
+      declare
+         procedure Show (T : Traffic.Target_Info; Callsign, Type_Code : String) is
+            pragma Unreferenced (Type_Code);
+            X, Y : Real;
+            A    : constant Real := (T.Track_Deg - Hdg) * Deg;
+            Rel  : constant Integer := Integer ((T.Alt_Ft - P.Alt / 0.3048) / 100.0);
+            Sz   : constant Real := (if T.On_Ground then 4.0 else 6.0);
+         begin
+            Project (T.Lat, T.Lon, X, Y);
+            if Visible (X, Y) then
+               if T.On_Ground then
+                  Color (0.6, 0.6, 0.65);
+               elsif abs Rel < 10 then
+                  Color (1.0, 0.75, 0.2);
+               else
+                  Color (0.3, 0.9, 1.0);
+               end if;
+               Move (X + Sin (A) * Sz * 1.6, Y - Cos (A) * Sz * 1.6);
+               Line (X + Sin (A + 2.5) * Sz, Y - Cos (A + 2.5) * Sz);
+               Line (X + Sin (A - 2.5) * Sz, Y - Cos (A - 2.5) * Sz);
+               Close_Path (Cr);
+               Fill (Cr);
+               if not T.On_Ground then
+                  Font (9.0, False, True);
+                  Text (X + 7.0, Y + 3.0, (if Rel >= 0 then "+" else "-") & Pad (abs Rel, 2)
+                        & (if Rng <= 15.0 and Callsign /= "" then " " & Callsign else ""));
+               end if;
+            end if;
+         end Show;
+      begin
+         Traffic.For_Each (Show'Access);
+      end;
       Restore (Cr);
       --  own aircraft
       Color (1.0, 0.85, 0.1);
@@ -1049,6 +1084,39 @@ package body HUD is
       return Result (1 .. N);
    end Taf_Lines;
 
+   --  callsign, type and altitude next to nearby live traffic
+   procedure Traffic_Labels is
+      procedure Show (T : Traffic.Target_Info; Callsign, Type_Code : String) is
+         L1 : constant String := (if Callsign /= "" then Callsign else "(no callsign)")
+           & (if Type_Code /= "" then "  " & Type_Code else "");
+         L2 : constant String :=
+           (if T.On_Ground then "on ground" & (if T.Gs_Kt > 3.0 then "  " & I (T.Gs_Kt) & " kt" else "")
+            else I (Real (Integer (T.Alt_Ft / 50.0) * 50)) & " ft  " & I (T.Gs_Kt) & " kt");
+      begin
+         if T.On_Screen and then T.Dist_M < 25_000.0 and then T.Dist_M > 30.0 then
+            declare
+               X : constant Real := T.Sx + 12.0;
+               Y : constant Real := T.Sy - 14.0;
+               Fade : constant Real := Real'Min (1.0, (25_000.0 - T.Dist_M) / 5_000.0);
+            begin
+               Color (0.0, 0.0, 0.0, 0.45 * Fade);
+               Rect (X - 3.0, Y - 12.0, Real'Max (Text_Width (L1), Text_Width (L2)) + 6.0, 28.0);
+               Fill (Cr);
+               Color (0.75, 0.95, 1.0, Fade);
+               Width (1.0);
+               Move (T.Sx + 3.0, T.Sy - 3.0);
+               Line (X - 3.0, Y + 14.0);
+               Stroke (Cr);
+               Text (X, Y, L1);
+               Text (X, Y + 13.0, L2);
+            end;
+         end if;
+      end Show;
+   begin
+      Font (11.0, False, True);
+      Traffic.For_Each (Show'Access);
+   end Traffic_Labels;
+
    procedure Draw (Cr : Cairo.Cairo_Context; Width, Height : Integer) is
       W : constant Real := Real (Width);
       H : constant Real := Real (Height);
@@ -1087,6 +1155,7 @@ package body HUD is
                & "  OSM " & I (Real (Vector_Tiles.Tiles_Loaded)) & " (" & I (Real (Vector_Tiles.Tiles_Pending)) & ")"),
             U (Fix (Sim.Plane.Lat, 4) & "N " & Fix (Sim.Plane.Lon, 4) & "E  " & I (Sim.Plane.Alt / 0.3048) & "ft MSL"),
             U (if Joystick.Connected then "Joystick: " & Joystick.Name else "Joystick: none (keyboard)"),
+            U (if Traffic.Status /= "" then Traffic.Status else "Traffic: off"),
             U ((if Sound.Muted then "Sound muted (M)" elsif Sound.Available then "Sound on (M)" else "Sound off")
                & "   H = help"));
          Max_W : Real := 0.0;
@@ -1113,6 +1182,9 @@ package body HUD is
          Panel (W, H);
       end if;
 
+      if Activity.Show_Labels then
+         Traffic_Labels;
+      end if;
       if Sim.Map_Range_NM > 0.0 then
          Moving_Map (W, H);
       end if;

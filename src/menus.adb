@@ -31,6 +31,7 @@ with Ada.Strings.Unbounded;    use Ada.Strings.Unbounded;
 with Ada.Characters.Handling;
 with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
 with GNAT.OS_Lib;
+with Activity;
 with Ada.Text_IO;
 with Ada.Directories;
 with Glib;                     use Glib;
@@ -356,6 +357,57 @@ package body Menus is
          Wx_Mode.Set_Active (2);
       end if;
    end Example_Chosen;
+
+   ------------------------------------------------------------------
+   --  Traffic and activity levels
+   ------------------------------------------------------------------
+   procedure Activity_Dialog is
+      D  : constant Gtk_Dialog := New_Dialog ("Traffic and activity");
+      G  : Gtk_Grid;
+      Cb : array (Activity.Category) of Gtk_Combo_Box_Text;
+      Lb : Gtk_Check_Button;
+      W  : Gtk_Widget;
+      R  : Gtk_Response_Type;
+      Row : Gint := 0;
+      pragma Unreferenced (W);
+   begin
+      Gtk_New (G);
+      G.Set_Row_Spacing (6);
+      G.Set_Column_Spacing (12);
+      D.Get_Content_Area.Pack_Start (G, True, True, 0);
+      for C in Activity.Category loop
+         G.Attach (Label (Activity.Title (C)), 0, Row);
+         Gtk_New (Cb (C));
+         for L in Activity.Level loop
+            Cb (C).Append_Text (Ada.Characters.Handling.To_Lower (Activity.Level'Image (L)));
+         end loop;
+         Cb (C).Set_Active (Gint (Activity.Level'Pos (Activity.Levels (C))));
+         G.Attach (Cb (C), 1, Row);
+         Row := Row + 1;
+      end loop;
+      Gtk_New (Lb, "Show callsign labels next to live traffic");
+      Lb.Set_Active (Activity.Show_Labels);
+      G.Attach (Lb, 0, Row, 2, 1);
+      G.Attach (Label ("<small>Live traffic is real-time ADS-B data from adsb.lol (needs internet): it shows what"
+                       & ASCII.LF & "is flying right now, whatever date and time the simulator is set to."
+                       & ASCII.LF & "Low, medium and high show aircraft within 25, 60 and 120 nm.</small>", True),
+                0, Row + 1, 2, 1);
+
+      W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
+      W := D.Add_Button ("OK", Gtk_Response_OK);
+      D.Set_Default_Response (Gtk_Response_OK);
+      R := Run_Paused (D);
+      if R = Gtk_Response_OK then
+         for C in Activity.Category loop
+            if Cb (C).Get_Active >= 0 then
+               Activity.Levels (C) := Activity.Level'Val (Integer (Cb (C).Get_Active));
+            end if;
+         end loop;
+         Activity.Show_Labels := Lb.Get_Active;
+         Activity.Save;
+      end if;
+      D.Destroy;
+   end Activity_Dialog;
 
    procedure Weather_Dialog is
       D  : constant Gtk_Dialog := New_Dialog ("Weather");
@@ -939,6 +991,11 @@ package body Menus is
    begin
       Sim.Use_Real_Clock;
    end M_Real_Time;
+   procedure M_Activity (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Activity_Dialog;
+   end M_Activity;
    procedure M_Weather (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1144,6 +1201,7 @@ package body Menus is
       Item (M, "Use _real time", M_Real_Time'Access);
       Separator (M);
       Item (M, "_Weather...", M_Weather'Access);
+      Item (M, "_Traffic and activity...", M_Activity'Access);
 
       M := Add_Menu ("_View");
       Item (M, "_Cockpit", M_Cockpit'Access);

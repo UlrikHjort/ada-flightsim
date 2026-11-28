@@ -12,6 +12,7 @@ open data, anywhere on Earth:
 * every airport and runway from OurAirports
 * VOR/NDB navaids
 * live METAR/TAF weather
+* live air traffic: the real aircraft flying around you right now, from open ADS-B data
 * city lights at night
 
 Two aircraft are included: a Cessna 172 and an F-16. Aircraft are data files.
@@ -66,6 +67,7 @@ Options:
 | `--joystick NAME` | joystick name substring (default `WingMan`) |
 | `--invert-throttle` | reverse the throttle lever |
 | `--no-sound`, `--no-osm` | turn off sound or OSM scenery |
+| `--traffic SPEC` | traffic and activity levels, e.g. `air=high,ships=off,labels=no` (see below) |
 | `--size WxH`, `--msaa N` | window size, antialiasing samples (0 = off) |
 | `--shot FILE.png` | screenshot mode: wait until the scenery is loaded, save the frame without status text, quit |
 | `--orbit AZ,EL,DIST` | orbit camera: azimuth from behind the aircraft, elevation (degrees), distance (m) |
@@ -82,11 +84,14 @@ Bridge from OpenStreetMap. The next visit loads in seconds.
 
 * **Simulation**: location / airport, reset, pause, quit.
 * **Aircraft**: choose an aircraft; gear and speed brake.
-* **Environment**: date and time, weather.
+* **Environment**: date and time, weather, traffic and activity.
   * Date and time: calendar, UTC or local time, sunrise/noon/sunset/night for
     your position, and how fast time passes.
   * Weather: live from the nearest station or a chosen station, or a custom
     METAR, with example METARs.
+  * Traffic and activity: a level (off, low, medium, high) for each kind of
+    moving life around you, and callsign labels on or off. Saved in
+    `~/.config/ada-flightsim/activity.cfg`.
 * **View**, **Capture**, **Sound**, **Help**.
 * **Navigation**: radios (NAV1 VOR/ILS with OBS, ADF), tune the ILS ahead,
   moving map.
@@ -95,6 +100,23 @@ Bridge from OpenStreetMap. The next visit loads in seconds.
   expo. The result is saved per device in `~/.config/ada-flightsim/`.
 
 The simulation pauses while a dialog is open. Alt+letter opens the menus.
+
+### Live air traffic
+
+Real aircraft around you, from the open ADS-B network at
+[adsb.lol](https://adsb.lol) (no account needed). It is live data: it shows what
+is flying right now, whatever date and time the simulator is set to.
+
+* Low, medium and high show up to 12, 40 or 120 aircraft within 25, 60 or
+  120 nm. The positions are refreshed every 10 s; in between, each aircraft
+  moves along its track and blends smoothly onto the next report.
+* Airliners, wide-bodies, business jets, light aircraft, fighters and
+  helicopters, chosen from the ADS-B category and aircraft type. The tail
+  colour follows the airline.
+* Navigation lights, red beacons, white strobes, and landing lights below
+  10,000 ft. At night they are visible from far away.
+* Labels next to aircraft within 25 km: callsign, type, altitude and speed.
+* On the moving map, TCAS style: relative altitude in hundreds of feet.
 
 ### Joystick
 
@@ -177,6 +199,7 @@ Copy one to make a new aircraft.
 | Øresund Bridge | OpenStreetMap via Overpass (`tools/fetch_osm.py`, run automatically) | ODbL, © OpenStreetMap contributors |
 | Airports, runways, navaids | OurAirports | public domain |
 | Weather | NOAA Aviation Weather Center METAR/TAF | US government, public |
+| Live air traffic | [adsb.lol](https://adsb.lol) ADS-B API | ODbL |
 
 The imagery licence does not allow commercial use, so neither does running the
 simulator with it. Please respect the fair-use rules of the free tile services
@@ -202,6 +225,11 @@ src/
                   taxiways/aprons, street lights; built by worker tasks
   mvt.*           Mapbox Vector Tile (protobuf) decoder
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
+  traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
+  traffic_models.* procedural airliners, business jets, helicopters for traffic
+  activity.*      traffic and activity levels (dialog, config file, --traffic)
+  json_lite.*     small JSON reader for web APIs
+  shapes.*        building blocks for procedural models (loft, plate, rod)
   scenery.*       runways (procedural markings and lights), Øresund Bridge, shared shaders
   sky.*           solar position, lighting, sky dome, METAR cloud layers
   precip.*        rain and snow particles
@@ -242,7 +270,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.
