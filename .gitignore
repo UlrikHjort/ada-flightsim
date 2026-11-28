@@ -5,3 +5,5 @@ bin/
 cache/
 # screenshots and videos
 captures/
+# local licence header template (applied to the sources, not committed)
+HEADER.txt
