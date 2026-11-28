@@ -50,6 +50,9 @@ with Joystick;
 with Sound;
 with Capture;
 with Traffic;
+with Movers;
+with Activity;
+with Vehicle_Models;
 with Render_Ctx;   use Render_Ctx;
 
 package body Sim is
@@ -393,6 +396,7 @@ package body Sim is
       Sky.Init_GL;
       Plane_Model.Init_GL;
       Traffic.Init_GL;
+      Vehicle_Models.Init_GL;
       Vector_Tiles.Init_GL;
       Precip.Init_GL;
       HUD_Layer.Init_GL;
@@ -557,6 +561,11 @@ package body Sim is
                if Traffic.Status /= "" then
                   Put_Line (Traffic.Status);
                end if;
+               for C in Activity.Category loop
+                  if Movers.Vehicle_Count (C) > 0 then
+                     Put_Line ("Vehicles " & Activity.Name (C) & ":" & Movers.Vehicle_Count (C)'Image);
+                  end if;
+               end loop;
                Shot_Taken := True;
             end if;
          end if;
@@ -715,6 +724,7 @@ package body Sim is
             T2 := Clock;
             Scenery.Update (G.Lat, G.Lon);
             Traffic.Update (G.Lat, G.Lon, Wx.QNH_HPa, Last_Dt);
+            Movers.Update (Frame.Cam_ECEF, (if Paused then 0.0 else Last_Dt * Sim_Rate));
             Update_Ms := (Float (To_Duration (T1 - T0)) * 1000.0, Float (To_Duration (T2 - T1)) * 1000.0,
                           Float (To_Duration (Clock - T2)) * 1000.0);
          end;
@@ -742,12 +752,14 @@ package body Sim is
                Vector_Tiles.Draw;
                Scenery.Draw;
                Traffic.Draw;
+               Movers.Draw;
                if View /= Cockpit then
                   Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
                end if;
                Scenery.Draw_Lights;
                Vector_Tiles.Draw_Lights;
                Traffic.Draw_Lights;
+               Movers.Draw_Lights;
                Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
                if Pass = 2 then
                   Precip.Draw (Wx, G.Lat, G.Lon, G.Alt, (Plane.V_NED.Y, Plane.V_NED.X, -Plane.V_NED.Z));

@@ -37,6 +37,9 @@ with Geo;
 with Terrain;
 with Airports;
 with Triangulate;
+with Shapes;
+with Movers;
+with Activity;
 with GNAT.OS_Lib;
 with Ada.Calendar;
 
@@ -440,8 +443,39 @@ package body Scenery is
          begin
             if Seg_Len > 0.5 then
                if Rail then
-                  --  lower deck: steel truss carrying the railway under the road
-                  Oriented_Box (L, A, B, 14.0, -10.5, -1.5, Steel);
+                  --  lower deck: open steel truss carrying the railway under the road
+                  --  (per track: floor, top and bottom chords, diagonals), so trains show through
+                  declare
+                     Rt  : constant Vec3 := Normalize (Cross (B - A, (0.0, 0.0, 1.0)));
+                     Dir : constant Vec3 := Normalize (B - A);
+                     N   : constant Natural := Natural (Real'Floor (Seg_Len / 9.0));
+                  begin
+                     Oriented_Box (L, A, B, 7.4, -10.6, -10.0, Steel);
+                     for Side in -1 .. 1 loop
+                        if Side /= 0 then
+                           declare
+                              O : constant Vec3 := Rt * (3.6 * Real (Side));
+                           begin
+                              Oriented_Box (L, A + O, B + O, 0.5, -10.6, -9.7, Steel);
+                              Oriented_Box (L, A + O, B + O, 0.5, -2.4, -1.5, Steel);
+                              for K in 0 .. N - 1 loop
+                                 declare
+                                    P0 : constant Vec3 := A + O + Dir * (9.0 * Real (K));
+                                    Z0 : constant Real := A.Z + (B.Z - A.Z) * (9.0 * Real (K) / Seg_Len);
+                                    Lo : constant Vec3 := (P0.X, P0.Y, Z0 - 9.9);
+                                    Hi : constant Vec3 := (P0.X + Dir.X * 9.0, P0.Y + Dir.Y * 9.0, Z0 - 2.0);
+                                 begin
+                                    if K mod 2 = 0 then
+                                       Shapes.Rod (L.Objects, Lo, Hi, 0.2, Steel);
+                                    else
+                                       Shapes.Rod (L.Objects, (Lo.X, Lo.Y, Hi.Z), (Hi.X, Hi.Y, Lo.Z), 0.2, Steel);
+                                    end if;
+                                 end;
+                              end loop;
+                           end;
+                        end if;
+                     end loop;
+                  end;
                else
                   Oriented_Box (L, A, B, Width, -1.2, 0.0, Concrete);
                   --  parapets
@@ -599,6 +633,90 @@ package body Scenery is
       end loop;
    end Add_Cable_Stayed;
 
+   --  bridge ways (one per direction, node order = driving direction, split into
+   --  segments in OSM) chained into continuous lanes for the moving traffic
+   type Way is record
+      Rail : Boolean;
+      Pts  : LL_Vectors.Vector;
+   end record;
+   package Way_Vectors is new Ada.Containers.Vectors (Positive, Way);
+
+   procedure Add_Bridge_Lanes (L : in out Layer; Ways : Way_Vectors.Vector) is
+      Used : array (1 .. Natural (Ways.Length)) of Boolean := (others => False);
+      --  joints share a node; the opposite carriageway ends nearby too, so also check the direction
+      function Near (A, B : LatLon) return Boolean is (Geo.Distance (A.Lat, A.Lon, B.Lat, B.Lon) < 3.0);
+      function Continues (Before, After : LL_Vectors.Vector) return Boolean is
+         N  : constant Natural := Natural (Before.Length);
+         B1 : constant Real := Geo.Bearing (Before (N - 1).Lat, Before (N - 1).Lon, Before (N).Lat, Before (N).Lon);
+         B2 : constant Real := Geo.Bearing (After (1).Lat, After (1).Lon, After (2).Lat, After (2).Lon);
+         D  : constant Real := abs (B2 - B1);
+      begin
+         return Near (Before (N), After (1)) and then Real'Min (D, 360.0 - D) < 60.0;
+      end Continues;
+      function Is_Continuation (I : Positive) return Boolean is
+      begin
+         for J in Used'Range loop
+            if J /= I and then Ways (J).Rail = Ways (I).Rail and then Continues (Ways (J).Pts, Ways (I).Pts) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Is_Continuation;
+   begin
+      for Start in Used'Range loop
+         if not Used (Start) and then not Is_Continuation (Start) then
+            declare
+               Rail  : constant Boolean := Ways (Start).Rail;
+               Chain : LL_Vectors.Vector := Ways (Start).Pts;
+               Found : Boolean := True;
+               Pts   : Movers.Point_Vectors.Vector;
+            begin
+               Used (Start) := True;
+               while Found loop
+                  Found := False;
+                  for J in Used'Range loop
+                     if not Used (J) and then Ways (J).Rail = Rail and then Continues (Chain, Ways (J).Pts) then
+                        for K in 2 .. Natural (Ways (J).Pts.Length) loop
+                           Chain.Append (Ways (J).Pts (K));
+                        end loop;
+                        Used (J) := True;
+                        Found := True;
+                     end if;
+                  end loop;
+               end loop;
+               --  points every <= 40 m, at deck height (rail: on the floor of the truss)
+               for I in 1 .. Natural (Chain.Length) - 1 loop
+                  declare
+                     A : constant LatLon := Chain (I);
+                     B : constant LatLon := Chain (I + 1);
+                     N : constant Positive :=
+                       Positive'Max (1, Integer (Real'Ceiling (Geo.Distance (A.Lat, A.Lon, B.Lat, B.Lon) / 40.0)));
+                  begin
+                     for K in 0 .. N - (if I = Natural (Chain.Length) - 1 then 0 else 1) loop
+                        declare
+                           T   : constant Real := Real (K) / Real (N);
+                           Lat : constant Real := A.Lat + (B.Lat - A.Lat) * T;
+                           Lon : constant Real := A.Lon + (B.Lon - A.Lon) * T;
+                        begin
+                           Pts.Append (Local (L, Lat, Lon, Deck_Height (Lat, Lon) - (if Rail then 10.0 else 0.0)));
+                        end;
+                     end loop;
+                  end;
+               end loop;
+               if Rail then
+                  Movers.Add_Lane ("bridge", Activity.Bridge_Traffic, Movers.Train, L.Origin, Transpose (L.To_ENU),
+                                   Pts, Speed_Kmh => 160.0, Spacing_M => 26_000.0);
+               else
+                  Movers.Add_Lane ("bridge", Activity.Bridge_Traffic, Movers.Road_Right, L.Origin, Transpose (L.To_ENU),
+                                   Pts, Speed_Kmh => 110.0, Spacing_M => 220.0, Side_M => 1.9);
+                  Movers.Add_Lane ("bridge", Activity.Bridge_Traffic, Movers.Road_Left, L.Origin, Transpose (L.To_ENU),
+                                   Pts, Speed_Kmh => 110.0, Spacing_M => 650.0, Side_M => -1.9);
+               end if;
+            end;
+         end if;
+      end loop;
+   end Add_Bridge_Lanes;
+
    procedure Load_File (L : in out Layer; Path : String) is
       F : File_Type;
       Line_No : Natural := 0;
@@ -610,6 +728,7 @@ package body Scenery is
       package Feature_Vectors is new Ada.Containers.Vectors (Positive, Feature);
       Features : Feature_Vectors.Vector;
       N_Bldg, N_Twy, N_Apron, N_Bridge : Natural := 0;
+      Bridge_Ways : Way_Vectors.Vector;
    begin
       Open (F, In_File, Path);
       while not End_Of_File (F) loop
@@ -681,9 +800,11 @@ package body Scenery is
             elsif K = "BRIDGE" then
                Add_Bridge (L, Ft.Pts, Ft.P1, Ft.P2 > 0.5);
                N_Bridge := N_Bridge + 1;
+               Bridge_Ways.Append ((Ft.P2 > 0.5, Ft.Pts));
             end if;
          end;
       end loop;
+      Add_Bridge_Lanes (L, Bridge_Ways);
       Put_Line ("Scenery: " & Simple_Name (Path) & ":" & N_Bldg'Image & " buildings," & N_Twy'Image
                 & " taxiways," & N_Apron'Image & " aprons," & N_Bridge'Image & " bridge ways,"
                 & Spans.Length'Image & " cable-stayed spans");

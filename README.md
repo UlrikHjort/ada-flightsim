@@ -118,6 +118,14 @@ is flying right now, whatever date and time the simulator is set to.
 * Labels next to aircraft within 25 km: callsign, type, altitude and speed.
 * On the moving map, TCAS style: relative altitude in hundreds of feet.
 
+### Life on the Øresund Bridge
+
+Cars, vans, lorries and buses drive in both directions on two lanes each,
+keeping their distance and overtaking on the left lane. Three-car Øresund trains
+run on the lower deck, inside the open steel truss, every 25, 10 or 5
+minutes (low, medium, high). Head and tail lights and lit train windows show
+at night.
+
 ### Joystick
 
 The Linux joystick API (`/dev/input/js*`) is read directly. The simulator
@@ -227,6 +235,8 @@ src/
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
   traffic_models.* procedural airliners, business jets, helicopters for traffic
+  movers.*        vehicles moving along lanes (bridge, roads, sea routes), car following
+  vehicle_models.* cars, vans, lorries, buses, trains, ferries, cargo ships
   activity.*      traffic and activity levels (dialog, config file, --traffic)
   json_lite.*     small JSON reader for web APIs
   shapes.*        building blocks for procedural models (loft, plate, rod)
