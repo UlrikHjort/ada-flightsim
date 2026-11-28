@@ -51,6 +51,7 @@ with Sound;
 with Capture;
 with Traffic;
 with Movers;
+with Sea_Life;
 with Activity;
 with Vehicle_Models;
 with Render_Ctx;   use Render_Ctx;
@@ -249,6 +250,7 @@ package body Sim is
       end if;
       Scenery.Load_Scenery (To_String (C.Data_Dir), To_String (C.Cache_Dir));
       Traffic.Start;
+      Sea_Life.Start (To_String (C.Data_Dir));
    end Init;
 
    procedure Reset_Aircraft is
@@ -724,6 +726,7 @@ package body Sim is
             T2 := Clock;
             Scenery.Update (G.Lat, G.Lon);
             Traffic.Update (G.Lat, G.Lon, Wx.QNH_HPa, Last_Dt);
+            Sea_Life.Update (G.Lat, G.Lon);
             Movers.Update (Frame.Cam_ECEF, (if Paused then 0.0 else Last_Dt * Sim_Rate));
             Update_Ms := (Float (To_Duration (T1 - T0)) * 1000.0, Float (To_Duration (T2 - T1)) * 1000.0,
                           Float (To_Duration (Clock - T2)) * 1000.0);

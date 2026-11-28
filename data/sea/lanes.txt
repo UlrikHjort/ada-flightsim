@@ -1,0 +1,22 @@
+# Shipping lanes for cargo ships (hand-made, approximate).
+# lane NAME SPEED_KNOTS SPACING_KM   followed by "lat lon" lines, ended by a blank line.
+# Ships use both directions and keep to starboard (right) of the line.
+
+# The Sound (Øresund): Kattegat - Helsingør narrows - east of Ven - Flinterenden
+# east of Saltholm - under the main span of the Øresund Bridge - Falsterbo - Baltic
+lane oresund 12 14
+56.220 12.420
+56.120 12.560
+56.055 12.645
+55.980 12.700
+55.905 12.745
+55.800 12.790
+55.700 12.835
+55.620 12.845
+55.5751 12.8269
+55.520 12.800
+55.430 12.760
+55.360 12.740
+55.300 12.640
+55.250 12.400
+

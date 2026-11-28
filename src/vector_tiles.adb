@@ -1144,4 +1144,16 @@ package body Vector_Tiles is
    end Tiles_Loaded;
 
    function Tiles_Pending return Natural is (Jobs.Pending);
+   function Cached_Tile (Z, X, Y : Natural) return String is
+      Id   : constant Tile_Id := (Z => Z, X => X, Y => Y);
+      Path : constant String := Tile_Path (Id);
+   begin
+      if not Ada.Directories.Exists (Path) then
+         if Length (Template) = 0 or else not Net.Fetch_File (Tile_URL (Id), Path) then
+            return "";
+         end if;
+      end if;
+      return Path;
+   end Cached_Tile;
+
 end Vector_Tiles;

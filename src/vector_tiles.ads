@@ -45,6 +45,10 @@ package Vector_Tiles is
    Night   : Real := 0.0;   --  0 day .. 1 night
    Enabled : Boolean := False;
 
+   --  Path of a cached vector tile of any zoom, downloaded first if needed;
+   --  "" when unavailable (offline, or OSM scenery not started).  Safe for tasks.
+   function Cached_Tile (Z, X, Y : Natural) return String;
+
    function Tiles_Loaded return Natural;
    function Tiles_Pending return Natural;
 end Vector_Tiles;

@@ -126,6 +126,17 @@ run on the lower deck, inside the open steel truss, every 25, 10 or 5
 minutes (low, medium, high). Head and tail lights and lit train windows show
 at night.
 
+### Ships and ferries
+
+* Car ferries on the real ferry routes from OpenStreetMap, anywhere on Earth:
+  the simulator reads the ferry lines from zoom-10 vector tiles around you.
+  Short crossings like Helsingør–Helsingborg run all day; long routes see a
+  ship now and then.
+* Cargo ships on shipping lanes from `data/sea/lanes.txt` (so far the deep-water
+  route through the Øresund, under the bridge's main span). Add your own lanes
+  there.
+* Masthead, side and stern lights and lit decks at night.
+
 ### Joystick
 
 The Linux joystick API (`/dev/input/js*`) is read directly. The simulator
@@ -237,6 +248,7 @@ src/
   traffic_models.* procedural airliners, business jets, helicopters for traffic
   movers.*        vehicles moving along lanes (bridge, roads, sea routes), car following
   vehicle_models.* cars, vans, lorries, buses, trains, ferries, cargo ships
+  sea_life.*      ferry routes from zoom-10 vector tiles (background task), shipping lanes
   activity.*      traffic and activity levels (dialog, config file, --traffic)
   json_lite.*     small JSON reader for web APIs
   shapes.*        building blocks for procedural models (loft, plate, rod)
