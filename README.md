@@ -262,6 +262,11 @@ gprbuild -P tests/tests.gpr
 - [ ] Force feedback, rudder pedals, mouse look, stereo sound
 - [ ] More aircraft (airliner, helicopter), multiplayer
 
+## Acknowledgements
+
+The development of this flight simulator has been assisted by Claude Opus 5.5
+(Anthropic).
+
 ## Licence
 
 The source code is released under the [MIT licence](LICENSE).
