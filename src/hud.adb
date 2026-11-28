@@ -1573,7 +1573,7 @@ package body HUD is
             U (Fix (Sim.Plane.Lat, 4) & "N " & Fix (Sim.Plane.Lon, 4) & "E  " & I (Sim.Plane.Alt / 0.3048) & "ft MSL"),
             U (if Joystick.Connected then "Joystick: " & Joystick.Name else "Joystick: none (keyboard)"),
             U (if Traffic.Status /= "" then Traffic.Status else "Traffic: off"),
-            U ((if Sound.Muted then "Sound muted (M)" elsif Sound.Available then "Sound on (M)" else "Sound off")
+            U ((if Sound.Muted then "Sound muted (M)" elsif Sound.Available then "Sound" & Sound.Volume'Image & " % (M, < >)" else "Sound off")
                & "   H = help"));
          Max_W : Real := 0.0;
       begin
@@ -1682,6 +1682,7 @@ package body HUD is
             U ("S / F12              screenshot  (captures/)"),
             U ("F9                   start / stop video recording (MP4 with sound)"),
             U ("M                    mute sound"),
+            U ("< / >                volume down / up"),
             U ("[ ]                  time of day -1h / +1h"),
             U ("1 2 4                simulation rate"),
             U ("Space                pause"),

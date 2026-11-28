@@ -38,6 +38,10 @@ package Sky is
    --  Fill Render_Ctx.Frame lighting/fog fields from the sun and weather
    procedure Set_Lighting (W : Weather.Conditions; Sun : Vec3; Cam_Lat, Cam_Lon, Cam_Alt : Real);
 
+   --  1 in or under a thunderstorm's clouds, fading to 0 from the top of the
+   --  highest broken/overcast/CB layer to 600 m above it (lightning and thunder)
+   function Storm_Below (W : Weather.Conditions; Alt : Real) return Real;
+
    --  0 .. 1: how deep inside cloud a point is (same noise as the drawn clouds)
    function Inside_Cloud (W : Weather.Conditions; Lat, Lon, Alt : Real) return Real;
 

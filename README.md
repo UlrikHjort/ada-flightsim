@@ -216,6 +216,7 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | S or F12 | screenshot (PNG in `captures/`) |
 | F9 | start / stop video recording (MP4 with sound) |
 | M | mute |
+| < / > | volume down / up (also Sound → Volume...) |
 | [ ] | time of day -1 h / +1 h |
 | 1 2 4 | simulation rate |
 | Space | pause |

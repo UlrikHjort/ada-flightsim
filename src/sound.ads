@@ -53,6 +53,10 @@ package Sound is
    procedure Touchdown (Sink_Rate : Real);   --  wheel contact, m/s downward
    procedure Thunder (Delay_S, Loudness : Real);   --  rumble after a lightning flash
    procedure Toggle_Mute;
+   --  master volume 0 .. 100 % (80 is the original level); saved in
+   --  ~/.config/ada-flightsim/sound.cfg and read again by Start
+   procedure Set_Volume (Percent : Integer);
+   function Volume return Natural;
    function Muted return Boolean;
    function Available return Boolean;
    procedure Stop;

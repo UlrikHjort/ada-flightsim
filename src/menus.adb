@@ -1063,6 +1063,30 @@ package body Menus is
    begin
       Sound.Toggle_Mute;
    end M_Mute;
+   Vol_Scale : Gtk_Scale;
+   procedure Vol_Changed (R : access Gtk.GRange.Gtk_Range_Record'Class) is
+      pragma Unreferenced (R);
+   begin
+      Sound.Set_Volume (Integer (Vol_Scale.Get_Value));
+   end Vol_Changed;
+   procedure M_Volume (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+      D : constant Gtk_Dialog := New_Dialog ("Volume");
+      W : Gtk_Widget;
+      R : Gtk_Response_Type;
+      pragma Unreferenced (W, R);
+   begin
+      Gtk_New_With_Range (Vol_Scale, Orientation_Horizontal, 0.0, 100.0, 5.0);
+      Vol_Scale.Set_Value (Gdouble (Sound.Volume));
+      Vol_Scale.Set_Size_Request (320, -1);
+      Vol_Scale.On_Value_Changed (Vol_Changed'Access);
+      D.Get_Content_Area.Pack_Start (Vol_Scale, True, True, 8);
+      D.Get_Content_Area.Pack_Start
+        (Label ("<small>Keys: &lt; and &gt;, M mutes. 80 % is the normal level.</small>", True), False, False, 4);
+      W := D.Add_Button ("Close", Gtk_Response_OK);
+      R := Run_Paused (D);
+      D.Destroy;
+   end M_Volume;
    procedure M_Aircraft (I : access Gtk_Menu_Item_Record'Class) is
       Err : constant String := Sim.Set_Aircraft (I.Get_Name);
    begin
@@ -1260,6 +1284,7 @@ package body Menus is
 
       M := Add_Menu ("S_ound");
       Item (M, "_Mute on/off   (M)", M_Mute'Access);
+      Item (M, "_Volume...   (< >)", M_Volume'Access);
 
       M := Add_Menu ("_Help");
       Item (M, "_Keys   (H)", M_Help'Access);

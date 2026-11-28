@@ -663,7 +663,13 @@ package body Sim is
             begin
                Lightning := 0.6 + 0.6 * R;
                Next_Strike := 3.0 + 15.0 * Real (Ada.Numerics.Float_Random.Random (Gen));
-               Sound.Thunder (0.8 + 6.0 * R, 0.4 + 0.6 * (1.0 - R));
+               declare
+                  Under : constant Real := Sky.Storm_Below (Wx, Plane.Alt);
+               begin
+                  if Under > 0.02 then
+                     Sound.Thunder (0.8 + 6.0 * R, (0.4 + 0.6 * (1.0 - R)) * Under);
+                  end if;
+               end;
             end;
          elsif Next_Strike < 0.25 and then Lightning < 0.2 and then Ada.Numerics.Float_Random.Random (Gen) < 0.05 then
             Lightning := 0.7;            --  re-strike flicker
@@ -791,9 +797,13 @@ package body Sim is
          Sky.Set_Lighting (Wx, Sun, G.Lat, G.Lon, G.Alt);
          Sky.Set_Reflection (Wx, G.Lat, G.Lon, G.Alt, Activity."=" (Activity.Levels (Activity.Details), Activity.High));
          if Lightning > 0.01 then
-            Frame.Ambient := Frame.Ambient + Vec3'(0.75, 0.8, 1.0) * Lightning;
-            Frame.Fog_Color := Frame.Fog_Color + Vec3'(0.45, 0.48, 0.6) * Lightning;
-            Frame.Sky_Zenith := Frame.Sky_Zenith + Vec3'(0.35, 0.38, 0.5) * Lightning;
+            declare
+               Flash_Seen : constant Real := Lightning * Sky.Storm_Below (Wx, G.Alt);
+            begin
+               Frame.Ambient := Frame.Ambient + Vec3'(0.75, 0.8, 1.0) * Flash_Seen;
+               Frame.Fog_Color := Frame.Fog_Color + Vec3'(0.45, 0.48, 0.6) * Flash_Seen;
+               Frame.Sky_Zenith := Frame.Sky_Zenith + Vec3'(0.35, 0.38, 0.5) * Flash_Seen;
+            end;
          end if;
          Scenery.Night_Factor := Sky.Night;
          Scenery.Set_Date (Clock_J2000);
@@ -990,6 +1000,9 @@ package body Sim is
             Shift_Clock (3600.0);
          elsif Is_Char ('m') then
             Sound.Toggle_Mute;
+         elsif Is_Char ('<') or else Is_Char ('>') then
+            Sound.Set_Volume (Sound.Volume + (if Is_Char ('>') then 10 else -10));
+            Flash ("Volume" & Sound.Volume'Image & " %");
          elsif Is_Char ('s') or K = GDK_F12 or K = GDK_Print then
             Capture.Request_Screenshot;
          elsif K = GDK_F9 then

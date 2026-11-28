@@ -109,6 +109,25 @@ package body Sky is
                when Weather.Few => 250.0, when Weather.Scattered => 350.0,
                when Weather.Broken => 450.0, when others => 500.0));
 
+   function Storm_Below (W : Weather.Conditions; Alt : Real) return Real is
+      Top : Real := W.Station_Elev + 3_000.0;    --  no layer reported: assume a 3 km storm top
+      Any : Boolean := False;
+   begin
+      for I in 1 .. W.N_Layers loop
+         declare
+            use type Weather.Cover_Kind;
+            L : constant Weather.Cloud_Layer := W.Layers (I);
+         begin
+            if L.Cb or else L.Cover >= Weather.Broken then
+               Top := (if Any then Real'Max (Top, W.Station_Elev + L.Base_M + Thickness (L))
+                       else W.Station_Elev + L.Base_M + Thickness (L));
+               Any := True;
+            end if;
+         end;
+      end loop;
+      return 1.0 - Smooth (Top, Top + 600.0, Alt);
+   end Storm_Below;
+
    --  world-fixed noise coordinates of the camera (metres, wrapped), drifting with the wind
    procedure Cloud_Offset (W : Weather.Conditions; Lat, Lon : Real; E, N : out Real) is
       East   : constant Real := Lon * 111_320.0 * Cos (Lat * Deg);

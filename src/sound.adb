@@ -24,11 +24,17 @@
 -- ***************************************************************************
 
 with Ada.Numerics;
+with Ada.Directories;
+with Ada.Environment_Variables;
+with Ada.Strings.Fixed;
+with Ada.Text_IO;
 with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 with Interfaces;
 with Interfaces.C;   use Interfaces.C;
 
 package body Sound is
+
+   Vol : Natural := 80 with Atomic;   --  master volume %, read by the synth task
 
    Rate  : constant := 44_100;
    Block : constant := 256;
@@ -165,7 +171,8 @@ package body Sound is
          end if;
          Was_Crashed := P.Crashed;
          declare
-            Target_Master : constant Float := (if Mute or P.Paused then 0.0 else 0.9);
+            Target_Master : constant Float := 
+              (if Mute or P.Paused then 0.0 else 0.9 * (Float (Vol) / 80.0) ** 2);
             Tas  : constant Float := Float (P.TAS);
             Wind_Target : constant Float :=
               Float'Min ((Tas / 55.0) ** 2, 1.6) * (if P.Outside then 0.12 else 0.28);
@@ -297,10 +304,52 @@ package body Sound is
 
    Started : Boolean := False;
 
+   function Cfg_Path return String is
+     ((if Ada.Environment_Variables.Exists ("HOME") then Ada.Environment_Variables.Value ("HOME") else ".")
+      & "/.config/ada-flightsim/sound.cfg");
+
+   procedure Load_Volume is
+      F : Ada.Text_IO.File_Type;
+   begin
+      if Ada.Directories.Exists (Cfg_Path) then
+         Ada.Text_IO.Open (F, Ada.Text_IO.In_File, Cfg_Path);
+         while not Ada.Text_IO.End_Of_File (F) loop
+            declare
+               L : constant String := Ada.Strings.Fixed.Trim (Ada.Text_IO.Get_Line (F), Ada.Strings.Both);
+            begin
+               if L'Length > 7 and then L (L'First .. L'First + 6) = "volume=" then
+                  Vol := Natural'Max (0, Integer'Min (100, Integer'Value (L (L'First + 7 .. L'Last))));
+               end if;
+            end;
+         end loop;
+         Ada.Text_IO.Close (F);
+      end if;
+   exception
+      when others =>
+         Ada.Text_IO.Put_Line ("sound.cfg: could not be read");
+   end Load_Volume;
+
+   procedure Set_Volume (Percent : Integer) is
+      F : Ada.Text_IO.File_Type;
+   begin
+      Vol := Natural'Max (0, Integer'Min (100, Percent));
+      Ada.Directories.Create_Path (Ada.Directories.Containing_Directory (Cfg_Path));
+      Ada.Text_IO.Create (F, Ada.Text_IO.Out_File, Cfg_Path);
+      Ada.Text_IO.Put_Line (F, "# Ada Flight Simulator: sound");
+      Ada.Text_IO.Put_Line (F, "volume=" & Ada.Strings.Fixed.Trim (Vol'Image, Ada.Strings.Left));
+      Ada.Text_IO.Close (F);
+   exception
+      when others =>
+         Ada.Text_IO.Put_Line ("sound.cfg: could not be saved");
+   end Set_Volume;
+
+   function Volume return Natural is (Vol);
+
    procedure Start is
    begin
       if not Started then
          Started := True;
+         Load_Volume;
          Synth.Go;
       end if;
    end Start;
