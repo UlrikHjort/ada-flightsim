@@ -28,10 +28,19 @@ advent candles, one more each Sunday, all four until 1 January. They burn from 1
 | Copenhagen's city lights through the F-16 HUD | Cessna on the ILS to Kastrup, with moving map |
 | ![F-16 over the Alps near the Matterhorn](docs/images/alps.jpg) | ![Advent candles on the Øresund Bridge at dusk](docs/images/advent.jpg) |
 | Anywhere on Earth: the Alps near the Matterhorn | The Øresund Bridge's advent candles at dusk |
-| ![Cessna 172 on runway 22R at Copenhagen](docs/images/ekch.jpg) | |
-| Ready for take-off on runway 22R at Kastrup | |
+| ![Cessna 172 on runway 22R at Copenhagen](docs/images/ekch.jpg) | ![737-class airliner on the ILS to Kastrup with glass cockpit](docs/images/glass.jpg) |
+| Ready for take-off on runway 22R at Kastrup | 737 class on the ILS to Kastrup: autopilot, PFD, ND and EICAS |
+| ![747-class airliner at sunset near the Øresund Bridge](docs/images/b747.jpg) | ![MD-82-class airliner over Malmö](docs/images/md82.jpg) |
+| 747 class at sunset by the Øresund Bridge | MD-82 class over Malmö |
+| ![Helicopter over Copenhagen](docs/images/heli.jpg) | |
+| Light helicopter over central Copenhagen | |
 
-<sub>The screenshots are taken in the simulator (`--shot`, see below). They contain Sentinel-2
+| | |
+| --- | --- |
+| ![Animation: helicopter over Copenhagen, orbiting camera](docs/images/heli_anim.webp) | ![Animation: cars and trucks on the Øresund Bridge](docs/images/bridge_anim.webp) |
+| Helicopter over Copenhagen | Traffic on the Øresund Bridge |
+
+<sub>The screenshots and animations are taken in the simulator (`--shot`, `--movie`, see below). They contain Sentinel-2
 cloudless imagery © EOX IT Services (CC BY-NC-SA 4.0) and OpenStreetMap data
 © OpenStreetMap contributors (ODbL).</sub>
 
@@ -74,6 +83,8 @@ Options:
 | `--size WxH`, `--msaa N` | window size, antialiasing samples (0 = off) |
 | `--shot FILE.png` | screenshot mode: wait until the scenery is loaded, save the frame without status text, quit |
 | `--orbit AZ,EL,DIST` | orbit camera: azimuth from behind the aircraft, elevation (degrees), distance (m) |
+| `--orbit-rate DEG/S` | turn the orbit camera around the aircraft by itself |
+| `--movie SECONDS[,FPS]` | with `--shot`: let the simulation run and save every frame (`FILE-0001.png` ...) at a fixed time step (default 15 fps), however slow the renderer is |
 | `--no-panel` | hide the instrument panel |
 
 `FLIGHTSIM_PROFILE=1` prints frame timing and every frame slower than 25 ms, with the time spent loading terrain, OSM and runways.

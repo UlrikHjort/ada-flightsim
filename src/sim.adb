@@ -27,6 +27,7 @@ with Ada.Real_Time;
 with Ada.Text_IO;  use Ada.Text_IO;
 with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
 with Ada.Characters.Handling;
+with Ada.Strings.Fixed;
 with Ada.Exceptions;
 with Aircraft; use type Aircraft.Engine_Kind;
 with Gdk.Types.Keysyms; use Gdk.Types.Keysyms;
@@ -518,6 +519,24 @@ package body Sim is
    Shot_Ready : Natural := 0;
    Shot_Draw  : Boolean := False;   --  screenshot mode draws nothing until the scenery is loaded
    Shot_Drawn : Natural := 0;
+   Movie_Frame : Natural := 0;
+
+   function Movie_Path (N : Positive) return String is
+      P   : constant String := To_String (Cfg.Shot_Path);
+      Dot : constant Natural := Ada.Strings.Fixed.Index (P, ".", Ada.Strings.Backward);
+      Img : constant String := Integer'Image (10_000 + N);
+      Num : constant String := Img (Img'Last - 3 .. Img'Last);
+   begin
+      if Dot = 0 then
+         return P & "-" & Num & ".png";
+      end if;
+      return P (P'First .. Dot - 1) & "-" & Num & P (Dot .. P'Last);
+   end Movie_Path;
+
+   function Movie_Done return Boolean is
+     (Cfg.Movie_S > 0.0 and then Movie_Frame >= Natural (Cfg.Movie_S * Cfg.Movie_Fps)
+      and then Capture.Saved_Count >= Movie_Frame);
+
    procedure Tick (Frame_Time_Us : Long_Long_Integer) is
       Dt : Real := 0.0;
    begin
@@ -526,6 +545,12 @@ package body Sim is
       end if;
       Last_Us := Frame_Time_Us;
       Dt := Clamp (Dt, 0.0, 0.1);
+      if Shot_Mode and then Cfg.Movie_S > 0.0 and then Shot_Draw then
+         Dt := 1.0 / Cfg.Movie_Fps;      --  movie: fixed time step, however slow the renderer is
+      end if;
+      if Cfg.Orbit_Rate /= 0.0 and then (not Shot_Mode or else Shot_Draw) then
+         Orbit_Az := Orbit_Az + Cfg.Orbit_Rate * Dt;
+      end if;
 
       Fps_Acc := Fps_Acc + Dt;
       Fps_Frames := Fps_Frames + 1;
@@ -597,6 +622,18 @@ package body Sim is
          end if;
          if not Shot_Draw and then (Shot_Ready >= 8 or else Shot_Wait > 240.0) then
             Shot_Draw := True;          --  scenery complete: start drawing
+            if Cfg.Movie_S > 0.0 then
+               Paused := False;         --  and let the movie run
+            end if;
+         elsif Shot_Draw and then Cfg.Movie_S > 0.0 then
+            Shot_Drawn := Shot_Drawn + 1;
+            if Shot_Drawn >= 3 then
+               Movie_Frame := Movie_Frame + 1;
+               Capture.Request_Screenshot (Movie_Path (Movie_Frame));
+               if Movie_Frame >= Natural (Cfg.Movie_S * Cfg.Movie_Fps) then
+                  Shot_Taken := True;
+               end if;
+            end if;
          elsif Shot_Draw then
             Shot_Drawn := Shot_Drawn + 1;
             if Shot_Drawn = 3 then

@@ -45,6 +45,9 @@ package Sim is
       Shot_Path  : Unbounded_String;      --  screenshot mode: save this PNG when loaded, then quit
       Orbit_Set  : Boolean := False;
       Orbit_Az, Orbit_El, Orbit_Dist : Real := 0.0;
+      Orbit_Rate : Real := 0.0;                --  deg/s the orbit camera turns by itself
+      Movie_S    : Real := 0.0;                --  > 0 with Shot_Path: render this many seconds as PNG frames
+      Movie_Fps  : Real := 15.0;               --  (fixed time step, PATH-0001.png ...)
       No_Sound   : Boolean := False;
       No_OSM     : Boolean := False;
       Tune_ILS   : Boolean := False;            --  tune NAV1 to the ILS ahead at start
@@ -78,6 +81,7 @@ package Sim is
    Show_Panel : Boolean := True;
    Shot_Mode  : Boolean := False;   --  clean frame (no status text), frozen aircraft
    Shot_Taken : Boolean := False;
+   function Movie_Done return Boolean;   --  --movie: all frames rendered and saved
    FPS        : Real := 0.0;
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)
 

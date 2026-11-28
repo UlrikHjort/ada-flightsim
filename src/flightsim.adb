@@ -93,7 +93,7 @@ procedure Flightsim is
       T0 : constant Time := Clock;
    begin
       Sim.Tick (Us);
-      if Sim.Shot_Taken and then Capture.Saved_Count > 0 then
+      if Sim.Shot_Taken and then Capture.Saved_Count > 0 and then (Cfg.Movie_S = 0.0 or else Sim.Movie_Done) then
          Put_Line ("Screenshot written: " & To_String (Cfg.Shot_Path));
          GNAT.OS_Lib.OS_Exit (0);
       end if;
@@ -165,8 +165,8 @@ procedure Flightsim is
    begin
       Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
                 & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit] [--pos LAT,LON[,HDG]]"
-                & " [--aircraft c172|f16] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
-                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--no-panel] [--ap]"
+                & " [--aircraft c172|f16|heli|b737|md82|b747] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
+                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap]"
                 & " [--traffic air=LEVEL,bridge=..,ships=..,roads=..,details=..,labels=yes|no]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
@@ -251,6 +251,20 @@ begin
                Cfg.Orbit_Az := Long_Float'Value (V (V'First .. C1 - 1));
                Cfg.Orbit_El := Long_Float'Value (V (C1 + 1 .. C2 - 1));
                Cfg.Orbit_Dist := Long_Float'Value (V (C2 + 1 .. V'Last));
+            end;
+         elsif A = "--orbit-rate" then
+            Cfg.Orbit_Rate := Long_Float'Value (Next);
+         elsif A = "--movie" then
+            declare
+               V  : constant String := Next;
+               C1 : constant Natural := Ada.Strings.Fixed.Index (V, ",");
+            begin
+               if C1 = 0 then
+                  Cfg.Movie_S := Long_Float'Value (V);
+               else
+                  Cfg.Movie_S := Long_Float'Value (V (V'First .. C1 - 1));
+                  Cfg.Movie_Fps := Long_Float'Value (V (C1 + 1 .. V'Last));
+               end if;
             end;
          elsif A = "--traffic" then
             declare
