@@ -15,7 +15,8 @@ open data, anywhere on Earth:
 * live air traffic: the real aircraft flying around you right now, from open ADS-B data
 * city lights at night
 
-Two aircraft are included: a Cessna 172 and an F-16. Aircraft are data files.
+Three aircraft are included: a Cessna 172, an F-16 and a light helicopter.
+Aircraft are data files.
 The Øresund Bridge has a hand-tuned model. In Advent its pylon tops light up like
 advent candles, one more each Sunday, all four until 1 January. They burn from 15:00 to
 08:00 (follows the simulated date and time: Environment → Date and time).
@@ -55,7 +56,7 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--airport ICAO`, `--runway 04L` | start airport and runway (default: the runway most into the wind) |
-| `--aircraft c172\|f16` | file in `data/aircraft/` |
+| `--aircraft c172\|f16\|heli` | file in `data/aircraft/` |
 | `--air FEET` | start airborne before the runway |
 | `--pos LAT,LON[,HDG]` | start anywhere |
 | `--view cockpit\|chase\|orbit` | starting view |
@@ -221,6 +222,22 @@ survivable when gentle. The HUD shows:
 * ILS bars and DME
 * AB, gear and speed-brake status
 
+**Light helicopter** (Bell 206 class). A rotor model rather than wings:
+* The collective (throttle lever, PgUp/PgDn) sets the rotor thrust.
+* The cyclic (stick) tilts the rotor disc, and the helicopter follows the tilt.
+* The pedals (twist, Z/X) work the tail rotor. More collective yaws the nose
+  right, so you need left pedal.
+* You get extra lift above about 10 kt (translational lift) and close to the
+  ground (ground effect).
+* Sinking fast at low speed drops you into your own downwash: the vortex ring
+  state, which sounds the warning horn.
+* Above about 120 kt the retreating blade stalls, which limits the top speed.
+* Stability augmentation (`sas` in `heli.acf`, 0 to 1) turns the stick into an
+  attitude command and the pedals into a yaw-rate command, so it can be flown
+  with a joystick. Set it to 0 for the raw rotor.
+* It lands on skids, anywhere. The panel shows rotor rpm and torque, and you
+  hear the blade slap.
+
 Aircraft are plain text files in `data/aircraft/`: mass, aerodynamic
 derivatives, engine, gear contact points, control laws and instruments.
 Copy one to make a new aircraft.
@@ -331,7 +348,8 @@ gprbuild -P tests/tests.gpr
 - [ ] Volumetric clouds, wind shear, icing
 - [ ] Autopilot, flight plans, ATIS from METAR
 - [ ] Force feedback, rudder pedals, mouse look, stereo sound
-- [ ] More aircraft (airliner, helicopter), multiplayer
+- [x] Helicopter; live air traffic, ships, road and bridge traffic
+- [ ] More aircraft (airliner), multiplayer
 
 ## Acknowledgements
 

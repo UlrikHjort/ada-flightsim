@@ -518,22 +518,40 @@ package body HUD is
    end VSI;
 
    procedure Tach (X, Y, R : Real) is
-      function Ang (V : Real) return Real is (Pi * 0.75 + Clamp (V, 0.0, 3500.0) / 3500.0 * Pi * 1.5);
+      Heli : constant Boolean := Aircraft."=" (Aircraft.Current.Engine, Aircraft.Turboshaft);
+      --  aeroplanes: engine rpm 0 .. 3500; helicopter: rotor rpm 0 .. 120 %
+      Top  : constant Real := (if Heli then 120.0 else 3500.0);
+      function Ang (V : Real) return Real is (Pi * 0.75 + Clamp (V, 0.0, Top) / Top * Pi * 1.5);
    begin
       Bezel (X, Y, R);
       Color (0.1, 0.75, 0.2);
       Width (R * 0.08);
-      Arc_Path (X, Y, R * 0.86, Ang (2100.0), Ang (2700.0));
+      if Heli then
+         Arc_Path (X, Y, R * 0.86, Ang (95.0), Ang (104.0));
+      else
+         Arc_Path (X, Y, R * 0.86, Ang (2100.0), Ang (2700.0));
+      end if;
       Stroke (Cr);
-      Ticks (X, Y, R, Ang (0.0), Ang (3500.0), 7, R * 0.14);
+      Ticks (X, Y, R, Ang (0.0), Ang (Top), (if Heli then 6 else 7), R * 0.14);
       Font (R * 0.17, True);
       Color (0.95, 0.95, 0.95);
-      for K in 0 .. 7 loop
-         Text_C (X + Cos (Ang (Real (K) * 500.0)) * R * 0.62, Y + Sin (Ang (Real (K) * 500.0)) * R * 0.62 + R * 0.06,
-                 I (Real (K) * 5.0));
-      end loop;
-      Font (R * 0.11);
-      Text_C (X, Y + R * 0.45, "RPM x100");
+      if Heli then
+         for K in 0 .. 6 loop
+            Text_C (X + Cos (Ang (Real (K) * 20.0)) * R * 0.62, Y + Sin (Ang (Real (K) * 20.0)) * R * 0.62 + R * 0.06,
+                    I (Real (K) * 20.0));
+         end loop;
+         Font (R * 0.11);
+         Text_C (X, Y + R * 0.35, "ROTOR %");
+         --  torque in % of the maximum (100 % = full collective at sea level)
+         Text_C (X, Y + R * 0.55, "TQ " & I (100.0 * Sim.Plane.Thrust / Real'Max (Aircraft.Current.Rotor_T_Max, 1.0)));
+      else
+         for K in 0 .. 7 loop
+            Text_C (X + Cos (Ang (Real (K) * 500.0)) * R * 0.62, Y + Sin (Ang (Real (K) * 500.0)) * R * 0.62 + R * 0.06,
+                    I (Real (K) * 5.0));
+         end loop;
+         Font (R * 0.11);
+         Text_C (X, Y + R * 0.45, "RPM x100");
+      end if;
       Needle (X, Y, R, Ang (Sim.Plane.RPM));
    end Tach;
 
@@ -578,7 +596,8 @@ package body HUD is
             Text_C (Xb + R * 0.11, By + Bh + R * 0.2, Label);
          end Bar;
       begin
-         Bar (Bx, Sim.Ctl.Throttle, "THR", 0.2, 0.4, 0.95);
+         Bar (Bx, Sim.Ctl.Throttle, (if Aircraft."=" (Aircraft.Current.Engine, Aircraft.Turboshaft) then "COLL" else "THR"),
+              0.2, 0.4, 0.95);
          Bar (Bx + R * 0.45, Sim.Plane.Flap_Deg / 30.0, "FLAP", 0.9, 0.9, 0.9);
          --  trim: centred bar
          Color (0.05, 0.05, 0.05);

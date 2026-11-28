@@ -1,0 +1,36 @@
+# Light turbine helicopter (Bell 206 class): two-blade main rotor turning
+# anticlockwise seen from above, so more collective yaws the nose right
+# (counter it with left pedal).
+# Units: SI (kg, m, N, s), angles in degrees unless noted.
+name            Light helicopter
+shape           heli
+mass            1300
+inertia         1100 4000 3500          # Ixx Iyy Izz kg m^2
+
+engine          turboshaft
+#               radius  hub height  max thrust (N, full collective, sea level)  max cyclic tilt
+rotor           5.1     1.55        23000                                       12
+rotor_hub       16000   2800        # hub moment per rad of disc tilt, rate damping
+tail_rotor      9000    2600  5500  # pedal yaw moment, yaw damping, torque change per hover thrust
+fuselage_drag   1.1     5.0   3.0   # flat-plate areas m^2: forward, side, vertical
+flapback        0.0010              # disc tilts back with forward speed (speed stability)
+sas             0.7                 # 0 = raw rotor, 1 = full attitude / yaw-rate command
+
+flaps           0 0 1
+gear_height     1.30 0.03
+crash_sink      3.0
+#        x      y      z      spring   damper  mu_lat kind
+contact  1.30   -0.95  1.30   60000    9000    0.6    skid
+contact  1.30   0.95   1.30   60000    9000    0.6    skid
+contact  -1.50  -0.95  1.30   60000    9000    0.6    skid
+contact  -1.50  0.95   1.30   60000    9000    0.6    skid
+contact  -6.6   0.0    0.40   60000    6000    0.5    tail
+contact  0.0    5.1    -1.58  60000    6000    0.5    tip
+contact  0.0    -5.1   -1.58  60000    6000    0.5    tip
+contact  5.1    0.0    -1.58  60000    6000    0.5    tip
+
+eye             1.30 0.38 -0.62
+panel           six_pack
+asi             150 0 0 0 110 130
+chase_distance  18
+air_start       60 0.55             # kt, collective

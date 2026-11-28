@@ -143,6 +143,7 @@ package body Aircraft is
                               Kind : constant String := Word;
                            begin
                               Ct.Wheel := Kind in "nose" | "main";
+                              Ct.Skid := Kind = "skid";
                               Ct.Steer := Kind = "nose";
                               Ct.Brake := Kind = "main";
                            end;
@@ -154,6 +155,13 @@ package body Aircraft is
                      M.Asi_Max := Num; M.White_Lo := Num; M.White_Hi := Num; M.Green_Lo := Num;
                      M.Green_Hi := Num; M.Yellow_Hi := Num;
                   elsif K = "chase_distance" then M.Chase_Dist := Num;
+                  elsif K = "rotor" then
+                     M.Rotor_R := Num; M.Hub_H := Num; M.Rotor_T_Max := Num; M.Cyclic_Max := Num;
+                  elsif K = "rotor_hub" then M.Hub_K := Num; M.Rotor_Damp := Num;
+                  elsif K = "tail_rotor" then M.Yaw_Pedal := Num; M.Yaw_Damp := Num; M.Torque_K := Num;
+                  elsif K = "fuselage_drag" then M.Drag_Fwd := Num; M.Drag_Side := Num; M.Drag_Vert := Num;
+                  elsif K = "flapback" then M.Flapback := Num;
+                  elsif K = "sas" then M.SAS := Num;
                   elsif K = "air_start" then M.Air_Start_Kt := Num; M.Air_Start_Throttle := Num;
                   else
                      Put_Line (Path & ":" & Line_No'Image & ": unknown key " & K);
@@ -222,6 +230,78 @@ package body Aircraft is
       return T * T * (3.0 - 2.0 * T);
    end Smooth;
 
+   ------------------------------------------------------------------
+   --  helicopter: main rotor (thrust along the tilted disc), tail rotor, fuselage
+   ------------------------------------------------------------------
+   procedure Rotor_Forces (S : in out State; C : Controls; M : Model; Rt : Mat3; Wind : Vec3;
+                           Rho, A_Snd, Dt : Real; F_B, M_B : out Vec3) is
+      pragma Unreferenced (Dt);
+      V_B   : constant Vec3 := Rt * (S.V_NED - Wind);      --  airflow in body axes (x fwd, y right, z down)
+      V     : constant Real := Length (V_B);
+      V_Hor : constant Real := Sqrt (V_B.X ** 2 + V_B.Y ** 2);
+      Coll  : constant Real := Clamp (C.Throttle, 0.0, 1.0);
+      Dens  : constant Real := Rho / 1.225;
+      Phi   : constant Real := S.Roll * Deg;
+      Theta : constant Real := S.Pitch * Deg;
+      G     : constant Real := M.SAS;
+      --  thrust: collective, density, effective translational lift, ground effect, inflow
+      --  climbing (relative to the air) reduces the blade angle of attack, sinking increases it
+      Climb : constant Real := -(S.V_NED.Z - Wind.Z);
+      ETL   : constant Real := 1.0 + 0.18 * Smooth (4.0, 12.0, V_Hor) - 0.10 * Smooth (35.0, 65.0, V_Hor);
+      H_Rot : constant Real := Real'Max (S.AGL + M.Gear_Height + M.Hub_H, 0.0);
+      IGE   : constant Real := 1.0 + 0.16 * (1.0 - Clamp (H_Rot / (2.0 * M.Rotor_R), 0.0, 1.0));
+      Inflow : constant Real := Clamp (1.0 - 0.075 * Climb, 0.55, 1.35);
+      --  vortex ring state: sinking fast into your own downwash at low airspeed
+      VRS   : constant Real := 1.0 - 0.35 * Smooth (3.0, 6.0, -Climb) * (1.0 - Smooth (6.0, 14.0, V_Hor));
+      --  retreating blade stall limits the top speed (about 120 - 140 kt): less thrust,
+      --  nose up, roll towards the retreating side (left, anticlockwise rotor)
+      RBS   : constant Real := Smooth (60.0, 72.0, V_Hor);
+      T     : constant Real := M.Rotor_T_Max * (0.04 + 0.96 * Coll) * Dens * ETL * IGE * Inflow * VRS
+        * (1.0 - 0.25 * RBS);
+      --  cyclic -> disc tilt (a1 longitudinal: + = aft, b1 lateral: + = right); with SAS the stick
+      --  commands an attitude and the rates are damped
+      Att_P : constant Real := Clamp (C.Elevator + C.Trim, -1.0, 1.0) * 20.0 * Deg;
+      Att_R : constant Real := C.Aileron * 30.0 * Deg;
+      Cyc_P : constant Real := (1.0 - G) * Clamp (C.Elevator + C.Trim, -1.0, 1.0)
+        + G * Clamp (4.0 * (Att_P - Theta) - 1.4 * S.Omega.Y, -1.0, 1.0);
+      Cyc_R : constant Real := (1.0 - G) * C.Aileron
+        + G * Clamp (3.2 * (Att_R - Phi) - 1.1 * S.Omega.X, -1.0, 1.0);
+      A1    : constant Real := Cyc_P * M.Cyclic_Max * Deg + M.Flapback * V_B.X;
+      B1    : constant Real := Cyc_R * M.Cyclic_Max * Deg - M.Flapback * V_B.Y;
+      N_D   : constant Vec3 := Normalize ((-Sin (A1), Sin (B1), -Cos (A1) * Cos (B1)));   --  disc normal (up)
+      F_Rot : constant Vec3 := N_D * T;
+      Hub   : constant Vec3 := (0.0, 0.0, -M.Hub_H);
+      --  torque: changes with collective away from the hover setting; pedals (tail rotor) and the fin
+      Torque : constant Real := M.Torque_K * (T / (M.Mass * G0) - 1.0);
+      R_Cmd  : constant Real := C.Rudder * 50.0 * Deg;
+      Pedal  : constant Real := (1.0 - G) * C.Rudder + G * Clamp (1.6 * (R_Cmd - S.Omega.Z), -1.0, 1.0);
+      Beta   : constant Real := (if V > 2.0 then Arcsin (Clamp (V_B.Y / V, -1.0, 1.0)) else 0.0);
+      --  the fin turns the nose into the airflow (sideslip to the right -> nose right)
+      Fin    : constant Real := 0.5 * Rho * V * V * 2.4 * 6.5 * Beta * Smooth (5.0, 20.0, V);
+      --  fuselage drag (flat plates per axis)
+      Drag   : constant Vec3 := (-0.5 * Rho * abs V_B.X * V_B.X * M.Drag_Fwd,
+                                 -0.5 * Rho * abs V_B.Y * V_B.Y * M.Drag_Side,
+                                 -0.5 * Rho * abs V_B.Z * V_B.Z * M.Drag_Vert);
+   begin
+      F_B := F_Rot + Drag;
+      M_B := Cross (Hub, F_Rot)
+        + (M.Hub_K * B1 - M.Rotor_Damp * S.Omega.X - 0.5 * M.Hub_K * 0.1 * RBS,
+           M.Hub_K * (-A1) - M.Rotor_Damp * S.Omega.Y + M.Hub_K * 0.06 * RBS,
+           Torque * (1.0 - 0.8 * G) + M.Yaw_Pedal * Pedal - M.Yaw_Damp * S.Omega.Z + Fin);
+      S.Elev_Out := Cyc_P;
+      S.Ail_Out := Cyc_R;
+      S.Rud_Out := Pedal;
+      S.Thrust := T;
+      S.TAS := V;
+      S.Mach := V / A_Snd;
+      S.IAS_Kt := V_Hor * Sqrt (Dens) / Kt;      --  pitot reads forward speed only
+      S.Alpha := 0.0;
+      S.Beta := Beta / Deg;
+      S.Stall_Warn := VRS < 0.85;                 --  warn of vortex ring state
+      S.N1 := 1.0;
+      S.RPM := 100.0 * (1.0 - 0.03 * Coll);     --  rotor rpm %, the governor droops a little
+   end Rotor_Forces;
+
    procedure Sub_Step (S : in out State; C : Controls; W : Weather.Conditions; Dt : Real) is
       M     : Model renames Current;
       R     : constant Mat3 := To_Mat3 (S.Q);     --  body -> NED
@@ -257,6 +337,9 @@ package body Aircraft is
       Wind := Weather.Wind_NED (W, Real'Max (S.AGL, 0.0)) + Turb * Clamp (S.AGL / 20.0, 0.15, 1.0);
       S.Wind := Wind;
 
+      if M.Engine = Turboshaft then
+         Rotor_Forces (S, C, M, Rt, Wind, Rho, A_Snd, Dt, F_B, M_B);
+      else
       --  aerodynamics
       declare
          V_B   : constant Vec3 := Rt * (S.V_NED - Wind);
@@ -355,6 +438,8 @@ package body Aircraft is
                   S.Afterburner := AB_On;
                   S.RPM := 60.0 + 40.0 * S.N1;     --  shown as % N1
                end;
+            when Turboshaft =>
+               Thrust := 0.0;                    --  rotor forces are computed in Rotor_Forces
          end case;
          S.Thrust := Thrust;
 
@@ -390,6 +475,7 @@ package body Aircraft is
          S.Beta := Beta / Deg;
          S.Stall_Warn := Alpha > A_Stall - 3.0 * Deg and then V > 3.0;
       end;
+      end if;
 
       --  ground contacts
       if S.AGL < 15.0 then
@@ -421,14 +507,14 @@ package body Aircraft is
                      Brk   : constant Real :=
                        (if K.Brake and Wheel then Real'Max (C.Brake, (if C.Parking_Brake then 1.0 else 0.0))
                         else 0.0);
-                     Mu_L  : constant Real := (if Wheel then 0.02 + 0.65 * Brk else 0.45);
+                     Mu_L  : constant Real := (if Wheel then 0.02 + 0.65 * Brk elsif K.Skid then 0.55 else 0.45);
                      F_Lon : constant Real := -N * Mu_L * Tanh (V_Lon / 0.15);
                      F_Lat : constant Real := -N * (if Wheel then K.Mu_Lat else 0.45) * Tanh (V_Lat / 0.15);
                      F     : constant Vec3 := F_Lon * Fw + F_Lat * Sd + (0.0, 0.0, -N);
                   begin
                      F_N := F_N + F;
                      M_B := M_B + Cross (P_B, Rt * F);
-                     if Wheel then
+                     if Wheel or else K.Skid then
                         On_Gnd := True;
                         if V_P.Z > M.Crash_Sink then
                            S.Crashed := True;     --  hard landing, gear collapse

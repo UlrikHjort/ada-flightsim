@@ -44,7 +44,8 @@ procedure Fdm_Test is
       Put (Label);
       P ("t", S.Time); P ("IAS", S.IAS_Kt, 0); P ("M", S.Mach, 2); P ("alt", S.Alt / 0.3048, 0);
       P ("VS", S.VS_Fpm, 0); P ("pitch", S.Pitch); P ("roll", S.Roll); P ("aoa", S.Alpha);
-      P ("g", S.G_Load, 2); Put (" gnd=" & S.On_Ground'Image & (if S.Crashed then " CRASH" else ""));
+      P ("g", S.G_Load, 2); P ("hdg", S.Heading, 0); P ("gs", S.GS_Kt, 0);
+      Put (" gnd=" & S.On_Ground'Image & (if S.Crashed then " CRASH" else ""));
       New_Line;
    end Show;
    procedure Run (Secs : Real; Every : Real; Label : String) is
@@ -120,4 +121,46 @@ begin
    Air (11000.0, 500.0, 90.0);
    C.Throttle := 1.0;
    Run (90.0, 15.0, "AB dash   ");
+
+   Put_Line ("=== Helicopter");
+   Load_Model ("data/aircraft/heli.acf");
+   Reset (S, 55.62, 12.65, 5.0, 40.0);
+   C := (others => <>);
+   C.Parking_Brake := False;
+   for I in 1 .. 100 loop Step (S, C, W, 0.02); end loop;
+   Show ("on skids   ");
+   --  lift off and hold a 10 m hover with the collective (a simple pilot)
+   for I in 1 .. 1500 loop
+      Step (S, C, W, 0.02);
+      C.Throttle := Clamp (0.56 + 0.04 * (10.0 - S.AGL) - 0.08 * (-S.V_NED.Z), 0.0, 1.0);
+      if I mod 250 = 0 then Show ("hover 10 m "); end if;
+   end loop;
+   Put (" hover collective="); R_IO.Put (C.Throttle, 1, 3, 0); New_Line;
+   --  forward cyclic: accelerate, keep height with the collective
+   C.Elevator := -0.5;
+   for I in 1 .. 2500 loop
+      Step (S, C, W, 0.02);
+      C.Throttle := Clamp (0.5 + 0.03 * (30.0 - S.AGL) - 0.06 * (-S.V_NED.Z), 0.0, 1.0);
+      if I mod 250 = 0 then Show ("forward    "); end if;
+   end loop;
+   --  stick back to centre: SAS levels the attitude; speed bleeds off slowly
+   C.Elevator := 0.0;
+   Run (10.0, 5.0, "centre     ");
+   --  right pedal: yaw rate
+   C.Rudder := 0.5;
+   declare
+      H0 : constant Real := S.Heading;
+   begin
+      Run (2.0, 1.0, "pedal      ");
+      Put (" heading change in 2 s (deg) ="); R_IO.Put (S.Heading - H0, 1, 1, 0); New_Line;
+   end;
+   C.Rudder := 0.0;
+   --  full forward cyclic from level flight at 300 m: top speed (collective held)
+   S.Alt := 300.0;
+   S.V_NED := (40.0 * Cos (S.Heading * Deg), 40.0 * Sin (S.Heading * Deg), 0.0);
+   S.Omega := Zero3;
+   S.Q := From_Euler (0.0, -5.0 * Deg, S.Heading * Deg);
+   C.Elevator := -1.0;
+   C.Throttle := 0.62;
+   Run (40.0, 10.0, "full fwd   ");
 end Fdm_Test;

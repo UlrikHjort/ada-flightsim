@@ -42,6 +42,7 @@ package Sound is
       Paused     : Boolean := False;
       Outside    : Boolean := False; --  external view: more engine, less wind
       Jet        : Boolean := False; --  turbofan instead of piston engine
+      Rotor      : Boolean := False; --  helicopter: blade slap and turbine (RPM = rotor %)
       N1         : Real := 0.0;      --  jet spool 0 .. 1
       Afterburner : Boolean := False;
       Rain       : Real := 0.0;      --  0 .. 1 precipitation on the airframe

@@ -29,6 +29,7 @@ with Meshes;     use Meshes;
 with Render_Ctx;
 with Scenery;
 with Shapes;     use Shapes;
+with Traffic_Models;
 
 package body Plane_Model is
 
@@ -219,7 +220,22 @@ package body Plane_Model is
       Build_F16;
    end Init_GL;
 
+   procedure Draw_Fixed_Wing (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real);
+
    procedure Draw (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real) is
+   begin
+      if To_String (Aircraft.Current.Shape) = "heli" then
+         --  the helicopter model shared with the live traffic, in a red and white scheme
+         Traffic_Models.Draw (Traffic_Models.Helicopter, Pos, Body_To_ECEF, (0.72, 0.10, 0.08), True, Prop_Angle);
+         Scenery.Begin_Lights (Render_Ctx.Model (Pos, Body_To_ECEF));
+         Traffic_Models.Draw_Lights (Traffic_Models.Helicopter, Pos, Body_To_ECEF, 0.0, S.AGL < 150.0, True);
+         Scenery.End_Lights;
+      else
+         Draw_Fixed_Wing (Pos, Body_To_ECEF, S, Prop_Angle);
+      end if;
+   end Draw;
+
+   procedure Draw_Fixed_Wing (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real) is
       Is_F16 : constant Boolean := To_String (Aircraft.Current.Shape) = "f16";
       Parts  : constant Shape_Meshes := (if Is_F16 then F16 else C172);
       Hinge  : constant Hinge_Array := (if Is_F16 then F16_Hinge else C172_Hinge);
@@ -258,7 +274,8 @@ package body Plane_Model is
          Draw (Parts (Flame), GL.GL_POINTS);
       end if;
       Scenery.End_Lights;
-   end Draw;
+   end Draw_Fixed_Wing;
+
    procedure Draw_Static (Shape : Static_Shape; Pos : Vec3; Body_To_ECEF : Mat3; Gear_Down : Boolean) is
       Parts : constant Shape_Meshes := (if Shape = Fighter then F16 else C172);
       Hinge : constant Hinge_Array := (if Shape = Fighter then F16_Hinge else C172_Hinge);

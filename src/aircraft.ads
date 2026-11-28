@@ -31,7 +31,7 @@ with Weather;
 
 package Aircraft is
 
-   type Engine_Kind is (Piston, Jet);
+   type Engine_Kind is (Piston, Jet, Turboshaft);   --  turboshaft: helicopter (rotor model)
    type Panel_Kind is (Six_Pack, Hud);
 
    type Contact is record
@@ -39,6 +39,7 @@ package Aircraft is
       K, C   : Real := 0.0;       --  spring, damper
       Mu_Lat : Real := 0.5;
       Wheel  : Boolean := False;
+      Skid   : Boolean := False;     --  helicopter skid: slides, takes landings
       Steer  : Boolean := False;
       Brake  : Boolean := False;
    end record;
@@ -81,6 +82,13 @@ package Aircraft is
       Chase_Dist : Real := 20.0;
       Air_Start_Kt : Real := 95.0;
       Air_Start_Throttle : Real := 0.62;
+      --  helicopter (engine turboshaft): main rotor, tail rotor, fuselage drag, stability augmentation
+      Rotor_R, Hub_H, Rotor_T_Max, Cyclic_Max : Real := 0.0;   --  m, m, N (full collective, sea level), deg
+      Hub_K, Rotor_Damp : Real := 0.0;          --  hub moment per rad of disc tilt; rate damping (Nm s)
+      Yaw_Pedal, Yaw_Damp, Torque_K : Real := 0.0;
+      Drag_Fwd, Drag_Side, Drag_Vert : Real := 0.0;   --  equivalent flat-plate areas, m^2
+      Flapback : Real := 0.0;                   --  disc tilt back per m/s of forward speed (rad)
+      SAS      : Real := 0.0;                   --  0 = raw rotor, 1 = attitude / yaw-rate command
    end record;
 
    Current : Model;

@@ -129,6 +129,7 @@ package body Sound is
       Eng_LP, Wind_LP1, Wind_LP2, Rum_LP, Crash_LP, Prop_LP : LP;
       Horn_Phase, Flap_Phase : Float := 0.0;
       Whine_Phase, Whine2_Phase, N1_S, AB_S : Float := 0.0;
+      Blade_Phase : Float := 0.0;
       Rain_S : Float := 0.0;
       Rain_LP, Rain_HP, Thunder_LP, Thunder_LP2 : LP;
       Thunder_Wait : Integer := -1;          --  samples until the rumble starts
@@ -200,7 +201,22 @@ package body Sound is
                   Load : constant Float := 0.3 + 0.7 * Thr_S;
                   Running : constant Float := Float'Min (Rpm_S / 500.0, 1.0);
                begin
-                  if P.Jet then
+                  if P.Rotor then
+                     --  helicopter: blade slap ("whop") at the blade-pass frequency (2 blades,
+                     --  about 395 rpm), harder with more collective, plus the turbine whine
+                     declare
+                        Bpf  : constant Float := 13.2 * Rpm_S / 100.0;
+                        Slap : Float;
+                     begin
+                        Blade_Phase := Frac (Blade_Phase + Bpf / Float (Rate));
+                        Slap := Run (Prop_LP, Noise, Coef (220.0)) * 4.0 * Exp (-Blade_Phase * 9.0)
+                          * (0.35 + 0.9 * Thr_S)
+                          + 0.35 * Sin (Two_Pi * Blade_Phase) * Exp (-Blade_Phase * 4.0);
+                        Whine_Phase := Frac (Whine_Phase + 6200.0 / Float (Rate));
+                        Eng := 0.018 * Sin (Two_Pi * Whine_Phase) + Run (Eng_LP, Noise, Coef (900.0)) * 0.12;
+                        Prop := Slap * (if P.Outside then 1.3 else 0.9) * Float'Min (Rpm_S / 50.0, 1.0);
+                     end;
+                  elsif P.Jet then
                      --  turbofan: blade-pass whine, broadband roar, afterburner rumble with crackle
                      declare
                         N : constant Float := Float'Min (N1_S, 1.1);

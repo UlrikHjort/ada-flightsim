@@ -608,13 +608,19 @@ package body Sim is
                                        / Real (Natural'Max (Aircraft.Current.Flap_Notches, 1))) > 0.05
                                   or else (Plane.Gear_Pos > 0.01 and Plane.Gear_Pos < 0.99),
                   Jet          => Aircraft.Current.Engine = Aircraft.Jet,
+                  Rotor        => Aircraft.Current.Engine = Aircraft.Turboshaft,
                   N1           => Plane.N1,
                   Afterburner  => Plane.Afterburner,
                   Crashed      => Plane.Crashed,
                   Paused       => Paused or Loading or Dialogs_Open > 0,
                   Outside      => View /= Cockpit,
                   Rain         => Precip.Intensity (Wx, Plane.Alt)));
-      Prop_Angle := Prop_Angle + Plane.RPM / 60.0 * 2.0 * Pi * Dt * 0.13;   --  stroboscopic slow-down
+      if Aircraft.Current.Engine = Aircraft.Turboshaft then
+         --  main rotor (about 395 rpm), shown slowed down like on video
+         Prop_Angle := Prop_Angle + Plane.RPM / 100.0 * 6.6 * 2.0 * Pi * Dt * 0.22;
+      else
+         Prop_Angle := Prop_Angle + Plane.RPM / 60.0 * 2.0 * Pi * Dt * 0.13;   --  stroboscopic slow-down
+      end if;
       --  chase camera follows heading smoothly
       declare
          D : Real := Plane.Heading - Chase_Yaw;
