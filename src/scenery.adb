@@ -1,0 +1,1055 @@
+with Ada.Text_IO;            use Ada.Text_IO;
+with Ada.Directories;        use Ada.Directories;
+with Ada.Containers.Vectors;
+with Ada.Strings.Unbounded;  use Ada.Strings.Unbounded;
+with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
+with GL;          use GL;
+with Interfaces.C; use type Interfaces.C.C_float;
+with Shaders;
+with Meshes;      use Meshes;
+with Render_Ctx;
+with Geo;
+with Terrain;
+with Airports;
+with Triangulate;
+with GNAT.OS_Lib;
+with Ada.Calendar;
+
+package body Scenery is
+
+   --  A layer = geometry expressed in the ENU frame of an origin point
+   type Layer is record
+      Origin_Lat, Origin_Lon : Real := 0.0;
+      Origin  : Vec3 := Zero3;     --  ECEF
+      To_ENU  : Mat3 := Identity3;
+      Decals, Objects, Lines, Lights : Builder;
+      M_Decals, M_Objects, M_Lines, M_Lights : Mesh;
+      Dirty   : Boolean := False;
+   end record;
+
+   procedure Set_Origin (L : in out Layer; Lat, Lon : Real) is
+   begin
+      L.Origin_Lat := Lat;
+      L.Origin_Lon := Lon;
+      L.Origin := Geo.To_ECEF ((Lat, Lon, 0.0));
+      L.To_ENU := Geo.ECEF_To_ENU (Lat, Lon);
+   end Set_Origin;
+
+   function Local (L : Layer; Lat, Lon, H : Real) return Vec3 is
+     (L.To_ENU * (Geo.To_ECEF ((Lat, Lon, H)) - L.Origin));
+
+   Runway_Layer : aliased Layer;
+   OSM_Layer    : aliased Layer;
+
+   --  Øresund Bridge advent lights: one pylon top per Advent Sunday (in OSM_Layer coordinates).
+   --  Order seen from the north: 1 left back, 2 left front, 3 right back, 4 right front.
+   type Advent_Index is range 1 .. 4;
+   Advent_B : array (Advent_Index) of Builder;
+   Advent_M : array (Advent_Index) of Mesh;
+   Advent_Lit : Natural := 0;
+   type Layer_Ptr is access all Layer;
+   type Layer_Ptrs is array (Positive range <>) of Layer_Ptr;
+   type Positive_Array is array (Positive range <>) of Positive;
+   type Vec3_List is array (Positive range <>) of Vec3;
+   GL_Ready     : Boolean := False;
+
+   Lit_Prog, Decal_Prog, Light_Prog : GLuint := 0;
+
+   ------------------------------------------------------------------
+   --  Runways
+   ------------------------------------------------------------------
+   function Ident_Code (Id : String) return Natural is
+      Num : Natural := 0;
+      Digits_Seen : Natural := 0;
+      Suf : Natural := 15;
+   begin
+      for C of Id loop
+         if C in '0' .. '9' then
+            Num := Num * 10 + Character'Pos (C) - Character'Pos ('0');
+            Digits_Seen := Digits_Seen + 1;
+         elsif C = 'L' then
+            Suf := 10;
+         elsif C = 'R' then
+            Suf := 11;
+         elsif C = 'C' then
+            Suf := 12;
+         end if;
+      end loop;
+      if Digits_Seen = 0 or else Num > 36 then
+         return 15 * 16 + 15;     --  no marking
+      end if;
+      return Num * 16 + Suf;
+   end Ident_Code;
+
+   procedure Add_Runway (L : in out Layer; R : Airports.Runway) is
+      Elev : constant Real := Terrain.Sample_Elevation ((R.Le.Lat + R.He.Lat) / 2.0, (R.Le.Lon + R.He.Lon) / 2.0)
+        + 0.05;
+      P1   : constant Vec3 := Local (L, R.Le.Lat, R.Le.Lon, Elev);
+      P2   : constant Vec3 := Local (L, R.He.Lat, R.He.Lon, Elev);
+      Len  : constant Real := Length (P2 - P1);
+      Dir  : constant Vec3 := (P2 - P1) / Len;
+      Up   : constant Vec3 := Normalize (Local (L, R.Le.Lat, R.Le.Lon, Elev + 10.0) - P1);
+      Right : constant Vec3 := Normalize (Cross (Dir, Up));
+      Hw   : constant Real := R.Width_M / 2.0;
+      Kind : constant Real := (if R.Paved then 0.0 else 1.0);
+      Info : constant Vec3 :=
+        (Len, R.Width_M,
+         Real (Ident_Code (To_String (R.Le.Ident)) * 1024 + Ident_Code (To_String (R.He.Ident))));
+      --  Point on the centre line at fraction T, following the Earth's curvature
+      --  (a single flat quad sags 25 cm below the ground over 3.6 km).
+      function Centre (T : Real; Extra_H : Real := 0.0) return Vec3 is
+        (Local (L, R.Le.Lat + (R.He.Lat - R.Le.Lat) * T, R.Le.Lon + (R.He.Lon - R.Le.Lon) * T, Elev + Extra_H));
+      Sections : constant Positive := Positive'Max (1, Integer (Real'Ceiling (Len / 100.0)));
+   begin
+      for K in 0 .. Sections - 1 loop
+         declare
+            T0 : constant Real := Real (K) / Real (Sections);
+            T1 : constant Real := Real (K + 1) / Real (Sections);
+            C0 : constant Vec3 := Centre (T0);
+            C1 : constant Vec3 := Centre (T1);
+            A  : constant Vec3 := C0 - Right * Hw;
+            B  : constant Vec3 := C0 + Right * Hw;
+            C  : constant Vec3 := C1 + Right * Hw;
+            D  : constant Vec3 := C1 - Right * Hw;
+         begin
+            Vertex (L.Decals, A, (-1.0, T0 * Len, Kind), Info);
+            Vertex (L.Decals, B, (1.0, T0 * Len, Kind), Info);
+            Vertex (L.Decals, C, (1.0, T1 * Len, Kind), Info);
+            Vertex (L.Decals, A, (-1.0, T0 * Len, Kind), Info);
+            Vertex (L.Decals, C, (1.0, T1 * Len, Kind), Info);
+            Vertex (L.Decals, D, (-1.0, T1 * Len, Kind), Info);
+         end;
+      end loop;
+
+      if R.Lighted then
+         declare
+            N : constant Natural := Natural (Len / 60.0);
+            White : constant Vec3 := (1.0, 0.92, 0.75);
+            Green : constant Vec3 := (0.2, 1.0, 0.4);
+            Red   : constant Vec3 := (1.0, 0.15, 0.1);
+            Lift  : constant Vec3 := Up * 0.4;
+         begin
+            for I in 0 .. N loop
+               declare
+                  P : constant Vec3 := Centre (Real (I) / Real (Natural'Max (N, 1))) + Lift;
+               begin
+                  Vertex (L.Lights, P + Right * (Hw + 1.5), (1.0, 1.0, 0.0), White);
+                  Vertex (L.Lights, P - Right * (Hw + 1.5), (1.0, 1.0, 0.0), White);
+               end;
+            end loop;
+            for K in 0 .. 11 loop
+               declare
+                  X : constant Real := -Hw + R.Width_M * Real (K) / 11.0;
+               begin
+                  Vertex (L.Lights, P1 + Right * X - Dir * 1.5 + Lift, (1.2, 1.0, 0.0), Green);
+                  Vertex (L.Lights, P2 + Right * X + Dir * 1.5 + Lift, (1.2, 1.0, 0.0), Green);
+                  Vertex (L.Lights, P1 + Right * X - Dir * 3.5 + Lift, (1.0, 1.0, 0.0), Red);
+                  Vertex (L.Lights, P2 + Right * X + Dir * 3.5 + Lift, (1.0, 1.0, 0.0), Red);
+               end;
+            end loop;
+            --  simple approach light bar (white), 300 m, every 30 m
+            for K in 1 .. 10 loop
+               Vertex (L.Lights, P1 - Dir * (30.0 * Real (K)) + Up * 1.0, (1.3, 1.0, 0.0), White);
+               Vertex (L.Lights, P2 + Dir * (30.0 * Real (K)) + Up * 1.0, (1.3, 1.0, 0.0), White);
+            end loop;
+         end;
+      end if;
+   end Add_Runway;
+
+   Runway_Radius : constant := 120_000.0;
+
+   procedure Build_Runways (L : in out Layer; Lat, Lon : Real) is
+      Count : Natural := 0;
+   begin
+      Clear (L.Decals);
+      Clear (L.Lights);
+      Set_Origin (L, Lat, Lon);
+      for A of Airports.All_Airports loop
+         if A.First_Rwy /= 0 and then abs (A.Lat - Lat) < 1.2
+           and then Geo.Distance (Lat, Lon, A.Lat, A.Lon) < Runway_Radius
+         then
+            for I in A.First_Rwy .. A.Last_Rwy loop
+               Add_Runway (L, Airports.All_Runways (I));
+               Count := Count + 1;
+            end loop;
+         end if;
+      end loop;
+      L.Dirty := True;
+      Put_Line ("Scenery: built" & Count'Image & " runways");
+   end Build_Runways;
+
+   --  Later rebuilds (every 60 km) run in the background: the elevation lookups can
+   --  hit the disk or the network and took up to two seconds on the render thread.
+   Pending_Runways : Layer;
+
+   protected Runway_Done is
+      procedure Set;
+      function Is_Set return Boolean;
+      procedure Reset;
+   private
+      Flag : Boolean := False;
+   end Runway_Done;
+
+   protected body Runway_Done is
+      procedure Set is
+      begin
+         Flag := True;
+      end Set;
+      function Is_Set return Boolean is (Flag);
+      procedure Reset is
+      begin
+         Flag := False;
+      end Reset;
+   end Runway_Done;
+
+   task Runway_Builder is
+      entry Build (Lat, Lon : Real);
+   end Runway_Builder;
+
+   task body Runway_Builder is
+      B_Lat, B_Lon : Real;
+   begin
+      loop
+         select
+            accept Build (Lat, Lon : Real) do
+               B_Lat := Lat;
+               B_Lon := Lon;
+            end Build;
+         or
+            terminate;
+         end select;
+         begin
+            Build_Runways (Pending_Runways, B_Lat, B_Lon);
+            Pack (Pending_Runways.Decals);
+            Pack (Pending_Runways.Lights);
+         exception
+            when others =>
+               Put_Line ("Scenery: runway rebuild failed");
+         end;
+         Runway_Done.Set;
+      end loop;
+   end Runway_Builder;
+
+   ------------------------------------------------------------------
+   --  OSM features
+   ------------------------------------------------------------------
+   type LatLon is record
+      Lat, Lon : Real;
+   end record;
+   package LL_Vectors is new Ada.Containers.Vectors (Positive, LatLon);
+
+   type Span is record
+      P1, P2 : LatLon;     --  pylons
+      Pylon_H, Deck_H : Real;
+   end record;
+   package Span_Vectors is new Ada.Containers.Vectors (Positive, Span);
+   Spans : Span_Vectors.Vector;
+
+   function Hash01 (A, B : Real) return Real is
+      X : constant Real := Sin (A * 12_989.8 + B * 78_233.0) * 43_758.545;
+   begin
+      return X - Real'Floor (X);
+   end Hash01;
+
+   procedure Add_Building (L : in out Layer; Pts : LL_Vectors.Vector; Height, Min_H : Real) is
+      use Triangulate;
+      N : constant Natural := Natural (Pts.Length) - 1;    --  closed ring: drop repeat
+      Clat, Clon : Real := 0.0;
+   begin
+      if N < 3 then
+         return;
+      end if;
+      for I in 1 .. N loop
+         Clat := Clat + Pts (I).Lat;
+         Clon := Clon + Pts (I).Lon;
+      end loop;
+      Clat := Clat / Real (N);
+      Clon := Clon / Real (N);
+      declare
+         Base : constant Real := Terrain.Sample_Elevation (Clat, Clon);
+         Bot  : array (1 .. N) of Vec3;
+         Top  : array (1 .. N) of Vec3;
+         P2   : Point2_Array (1 .. N);
+         Tris : Tri_Vectors.Vector;
+         H    : constant Real := Hash01 (Clat, Clon);
+         Wall : constant Vec3 :=
+           (if Height > 60.0 then (0.62, 0.66, 0.72) + (0.1 * H, 0.1 * H, 0.1 * H)
+            elsif H < 0.3 then (0.78, 0.72, 0.62)
+            elsif H < 0.55 then (0.70, 0.52, 0.42)
+            elsif H < 0.8 then (0.80, 0.79, 0.76)
+            else (0.62, 0.60, 0.58));
+         Roof : constant Vec3 :=
+           (if H < 0.4 then (0.45, 0.25, 0.20) else (0.40, 0.40, 0.42));
+         CCW  : Boolean;
+      begin
+         for I in 1 .. N loop
+            Bot (I) := Local (L, Pts (I).Lat, Pts (I).Lon, Base + Min_H - (if Min_H > 0.0 then 0.0 else 3.0));
+            Top (I) := Local (L, Pts (I).Lat, Pts (I).Lon, Base + Height);
+            P2 (I) := (Top (I).X, Top (I).Y);
+         end loop;
+         CCW := Area (P2) > 0.0;
+         for I in 1 .. N loop
+            declare
+               J : constant Positive := (if I = N then 1 else I + 1);
+            begin
+               if CCW then
+                  Quad (L.Objects, Bot (I), Bot (J), Top (J), Top (I), Wall);
+               else
+                  Quad (L.Objects, Bot (J), Bot (I), Top (I), Top (J), Wall);
+               end if;
+            end;
+         end loop;
+         Run (P2, Tris);
+         for T of Tris loop
+            Triangle (L.Objects, Top (T.A), Top (T.B), Top (T.C), Roof);
+         end loop;
+         if Height > 100.0 then
+            --  aviation obstruction light
+            Vertex (L.Lights, Local (L, Clat, Clon, Base + Height + 2.0), (1.5, 1.0, 1.0), (1.0, 0.1, 0.05));
+         end if;
+      end;
+   end Add_Building;
+
+   procedure Add_Ribbon (L : in out Layer; Pts : LL_Vectors.Vector; Width, Kind : Real) is
+      V : Real := 0.0;
+   begin
+      for I in 1 .. Natural (Pts.Length) - 1 loop
+         declare
+            E1 : constant Real := Terrain.Sample_Elevation (Pts (I).Lat, Pts (I).Lon) + 0.03;
+            E2 : constant Real := Terrain.Sample_Elevation (Pts (I + 1).Lat, Pts (I + 1).Lon) + 0.03;
+            A0 : constant Vec3 := Local (L, Pts (I).Lat, Pts (I).Lon, E1);
+            B0 : constant Vec3 := Local (L, Pts (I + 1).Lat, Pts (I + 1).Lon, E2);
+            Seg_Len : constant Real := Length (B0 - A0);
+         begin
+            if Seg_Len > 0.1 then
+               declare
+                  Dir : constant Vec3 := (B0 - A0) / Seg_Len;
+                  Rt  : constant Vec3 := Normalize (Cross (Dir, (0.0, 0.0, 1.0))) * (Width / 2.0);
+                  Ext : constant Vec3 := Dir * (Width / 2.0);
+                  A   : constant Vec3 := A0 - Ext;
+                  B   : constant Vec3 := B0 + Ext;
+                  Info : constant Vec3 := (Seg_Len, Width, 0.0);
+                  V0  : constant Real := V - Width / 2.0;
+                  V1  : constant Real := V + Seg_Len + Width / 2.0;
+               begin
+                  Vertex (L.Decals, A - Rt, (-1.0, V0, Kind), Info);
+                  Vertex (L.Decals, A + Rt, (1.0, V0, Kind), Info);
+                  Vertex (L.Decals, B + Rt, (1.0, V1, Kind), Info);
+                  Vertex (L.Decals, A - Rt, (-1.0, V0, Kind), Info);
+                  Vertex (L.Decals, B + Rt, (1.0, V1, Kind), Info);
+                  Vertex (L.Decals, B - Rt, (-1.0, V1, Kind), Info);
+               end;
+               V := V + Seg_Len;
+            end if;
+         end;
+      end loop;
+   end Add_Ribbon;
+
+   procedure Add_Area (L : in out Layer; Pts : LL_Vectors.Vector; Kind : Real) is
+      use Triangulate;
+      N : constant Natural := Natural (Pts.Length) - 1;
+   begin
+      if N < 3 then
+         return;
+      end if;
+      declare
+         P3 : array (1 .. N) of Vec3;
+         P2 : Point2_Array (1 .. N);
+         Tris : Tri_Vectors.Vector;
+      begin
+         for I in 1 .. N loop
+            P3 (I) := Local (L, Pts (I).Lat, Pts (I).Lon,
+                             Terrain.Sample_Elevation (Pts (I).Lat, Pts (I).Lon) + 0.02);
+            P2 (I) := (P3 (I).X, P3 (I).Y);
+         end loop;
+         Run (P2, Tris);
+         for T of Tris loop
+            for K of Positive_Array'(T.A, T.B, T.C) loop
+               Vertex (L.Decals, P3 (K), (P3 (K).X, P3 (K).Y, Kind), (0.0, 0.0, 0.0));
+            end loop;
+         end loop;
+      end;
+   end Add_Area;
+
+   --  Road deck height along bridges; cable-stayed spans raise the deck
+   function Deck_Height (Lat, Lon : Real) return Real is
+      H : Real := Terrain.Sample_Elevation (Lat, Lon) + 9.0;
+   begin
+      for S of Spans loop
+         declare
+            Mid_Lat : constant Real := (S.P1.Lat + S.P2.Lat) / 2.0;
+            Mid_Lon : constant Real := (S.P1.Lon + S.P2.Lon) / 2.0;
+            Half    : constant Real := Geo.Distance (S.P1.Lat, S.P1.Lon, S.P2.Lat, S.P2.Lon) / 2.0;
+            D       : constant Real := Geo.Distance (Lat, Lon, Mid_Lat, Mid_Lon);
+         begin
+            H := Real'Max (H, S.Deck_H - 0.0165 * Real'Max (0.0, D - Half - 350.0));
+         end;
+      end loop;
+      return H;
+   end Deck_Height;
+
+   procedure Oriented_Box (L : in out Layer; A, B : Vec3; Width, Bottom_Off, Top_Off : Real; Color : Vec3) is
+      --  box along A->B, centred horizontally, spanning heights A.Z+Bottom_Off .. +Top_Off
+      Dir : constant Vec3 := Normalize (B - A);
+      Up  : constant Vec3 := (0.0, 0.0, 1.0);
+      Rt  : constant Vec3 := Normalize (Cross (Dir, Up));
+      Up2 : constant Vec3 := Cross (Rt, Dir);
+      M   : constant Mat3 := ((Dir.X, Rt.X, Up2.X), (Dir.Y, Rt.Y, Up2.Y), (Dir.Z, Rt.Z, Up2.Z));
+      Mid : constant Vec3 := (A + B) / 2.0 + Up2 * ((Bottom_Off + Top_Off) / 2.0);
+   begin
+      Box (L.Objects, Mid, (Length (B - A) / 2.0 + 0.3, Width / 2.0, (Top_Off - Bottom_Off) / 2.0), Color, M);
+   end Oriented_Box;
+
+   procedure Add_Bridge (L : in out Layer; Pts : LL_Vectors.Vector; Width : Real; Rail : Boolean) is
+      Concrete : constant Vec3 := (0.72, 0.72, 0.70);
+      Steel    : constant Vec3 := (0.55, 0.58, 0.60);
+      Since_Pier : Real := 0.0;
+   begin
+      for I in 1 .. Natural (Pts.Length) - 1 loop
+         declare
+            H1 : constant Real := Deck_Height (Pts (I).Lat, Pts (I).Lon);
+            H2 : constant Real := Deck_Height (Pts (I + 1).Lat, Pts (I + 1).Lon);
+            A  : constant Vec3 := Local (L, Pts (I).Lat, Pts (I).Lon, H1);
+            B  : constant Vec3 := Local (L, Pts (I + 1).Lat, Pts (I + 1).Lon, H2);
+            Seg_Len : constant Real := Length (B - A);
+         begin
+            if Seg_Len > 0.5 then
+               if Rail then
+                  --  lower deck: steel truss carrying the railway under the road
+                  Oriented_Box (L, A, B, 14.0, -10.5, -1.5, Steel);
+               else
+                  Oriented_Box (L, A, B, Width, -1.2, 0.0, Concrete);
+                  --  parapets
+                  declare
+                     Rt : constant Vec3 := Normalize (Cross (B - A, (0.0, 0.0, 1.0))) * (Width / 2.0 - 0.3);
+                  begin
+                     Oriented_Box (L, A + Rt, B + Rt, 0.4, 0.0, 1.1, (0.8, 0.8, 0.8));
+                     Oriented_Box (L, A - Rt, B - Rt, 0.4, 0.0, 1.1, (0.8, 0.8, 0.8));
+                  end;
+               end if;
+               --  piers roughly every 140 m (skipped inside cable-stayed spans)
+               Since_Pier := Since_Pier + Seg_Len;
+               if Since_Pier > 140.0 then
+                  Since_Pier := 0.0;
+                  declare
+                     In_Span : Boolean := False;
+                  begin
+                     for S of Spans loop
+                        if Geo.Distance (Pts (I).Lat, Pts (I).Lon, (S.P1.Lat + S.P2.Lat) / 2.0,
+                                         (S.P1.Lon + S.P2.Lon) / 2.0)
+                          < Geo.Distance (S.P1.Lat, S.P1.Lon, S.P2.Lat, S.P2.Lon) / 2.0 + 20.0
+                        then
+                           In_Span := True;
+                        end if;
+                     end loop;
+                     if not In_Span then
+                        declare
+                           Gnd : constant Real := Terrain.Sample_Elevation (Pts (I).Lat, Pts (I).Lon) - 4.0;
+                           Top_Z : constant Real := (if Rail then -10.5 else -1.2);
+                           Dir : constant Vec3 := Normalize (B - A);
+                           Bot : constant Vec3 := A + (0.0, 0.0, Gnd - H1);
+                        begin
+                           if A.Z + Top_Z > Bot.Z + 1.0 then
+                              Oriented_Box (L, Bot - Dir * 2.5, Bot + Dir * 2.5,
+                                            (if Rail then 10.0 else Width * 0.6),
+                                            0.0, (A.Z + Top_Z) - Bot.Z, Concrete);
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end if;
+         end;
+      end loop;
+   end Add_Bridge;
+
+   procedure Add_Cable_Stayed (L : in out Layer; S : Span) is
+      Concrete : constant Vec3 := (0.75, 0.75, 0.73);
+      Cable    : constant Vec3 := (0.85, 0.85, 0.85);
+      P1 : constant Vec3 := Local (L, S.P1.Lat, S.P1.Lon, 0.0);
+      P2 : constant Vec3 := Local (L, S.P2.Lat, S.P2.Lon, 0.0);
+      Dir : constant Vec3 := Normalize (P2 - P1);
+      Rt  : constant Vec3 := Normalize (Cross (Dir, (0.0, 0.0, 1.0)));
+      Up  : constant Vec3 := Normalize (Local (L, S.P1.Lat, S.P1.Lon, 100.0) - P1);
+      Half_Span : constant Real := Length (P2 - P1) / 2.0;
+      Leg_Off : constant Real := 17.0;     --  legs stand outside the 30 m wide deck
+      N_Cables : constant := 20;
+   begin
+      for P of Vec3_List'(P1, P2) loop
+         declare
+            Toward_Mid : constant Vec3 := (if P = P1 then Dir else -Dir);
+         begin
+            for Side in -1 .. 1 loop
+               if Side /= 0 then
+                  declare
+                     Base : constant Vec3 := P + Rt * (Real (Side) * Leg_Off);
+                     Segments : constant := 6;
+                  begin
+                     --  tapered leg, built from stacked boxes
+                     for K in 0 .. Segments - 1 loop
+                        declare
+                           Z0 : constant Real := -5.0 + S.Pylon_H * Real (K) / Real (Segments);
+                           Z1 : constant Real := -5.0 + S.Pylon_H * Real (K + 1) / Real (Segments) + 5.0 / Real (Segments);
+                           T  : constant Real := 1.0 - 0.5 * Real (K) / Real (Segments);
+                        begin
+                           Box (L.Objects, Base + Up * ((Z0 + Z1) / 2.0),
+                                (4.5 * T, 3.5 * T, (Z1 - Z0) / 2.0), Concrete);
+                        end;
+                     end loop;
+                     Vertex (L.Lights, Base + Up * (S.Pylon_H + 1.0), (2.0, 1.0, 1.0), (1.0, 0.1, 0.05));
+                     --  advent candle on top of this leg.  Seen from the north (looking south),
+                     --  left = east and front = north.
+                     declare
+                        Other : constant Vec3 := (if P = P1 then P2 else P1);
+                        East  : constant Boolean := P.X > Other.X;
+                        Out_V : constant Vec3 := Rt * Real (Side);
+                        North : constant Boolean := Out_V.Y > 0.0;
+                        K : constant Advent_Index :=
+                          (if East then (if North then 2 else 1) else (if North then 4 else 3));
+                        Top : constant Vec3 := Base + Up * S.Pylon_H;
+                     begin
+                        --  a flame: wide warm glow at the base, narrower and whiter towards the tip
+                        Vertex (Advent_B (K), Top + Up * 3.0, (9.0, 2.0, 0.0), (1.0, 0.55, 0.15));
+                        Vertex (Advent_B (K), Top + Up * 7.0, (7.0, 2.0, 0.0), (1.0, 0.75, 0.35));
+                        Vertex (Advent_B (K), Top + Up * 11.0, (5.0, 2.0, 0.0), (1.0, 0.9, 0.6));
+                        Vertex (Advent_B (K), Top + Up * 14.5, (3.0, 2.0, 0.0), (1.0, 0.95, 0.85));
+                        --  floodlit top of the leg
+                        for Z in 1 .. 4 loop
+                           Vertex (Advent_B (K), Top - Up * (6.0 * Real (Z)) + Rt * (Real (Side) * 3.0),
+                                   (4.0, 1.0, 0.0), (0.8, 0.7, 0.5));
+                        end loop;
+                     end;
+                     --  harp cables (parallel) on both sides of the pylon
+                     for C in 1 .. N_Cables loop
+                        declare
+                           H_Leg : constant Real := S.Deck_H + 15.0 + (S.Pylon_H - S.Deck_H - 20.0) * Real (C) / Real (N_Cables);
+                           Reach : constant Real := (H_Leg - S.Deck_H) * Half_Span / (S.Pylon_H - S.Deck_H);
+                           Top   : constant Vec3 := Base + Up * H_Leg;
+                           Deck_In  : constant Vec3 := P + Toward_Mid * Reach + Rt * (Real (Side) * 14.0) + Up * S.Deck_H;
+                           Deck_Out : constant Vec3 := P - Toward_Mid * Reach + Rt * (Real (Side) * 14.0) + Up * S.Deck_H;
+                        begin
+                           Vertex (L.Lines, Top, Up, Cable);
+                           Vertex (L.Lines, Deck_In, Up, Cable);
+                           Vertex (L.Lines, Top, Up, Cable);
+                           Vertex (L.Lines, Deck_Out, Up, Cable);
+                        end;
+                     end loop;
+                  end;
+               end if;
+            end loop;
+         end;
+      end loop;
+   end Add_Cable_Stayed;
+
+   procedure Load_File (L : in out Layer; Path : String) is
+      F : File_Type;
+      Line_No : Natural := 0;
+      type Feature is record
+         Kind : Unbounded_String;
+         P1, P2 : Real;
+         Pts : LL_Vectors.Vector;
+      end record;
+      package Feature_Vectors is new Ada.Containers.Vectors (Positive, Feature);
+      Features : Feature_Vectors.Vector;
+      N_Bldg, N_Twy, N_Apron, N_Bridge : Natural := 0;
+   begin
+      Open (F, In_File, Path);
+      while not End_Of_File (F) loop
+         declare
+            S : constant String := Get_Line (F);
+            Pos : Natural := S'First;
+            function Tok return String is
+               B : Natural;
+            begin
+               while Pos <= S'Last and then S (Pos) = ' ' loop
+                  Pos := Pos + 1;
+               end loop;
+               B := Pos;
+               while Pos <= S'Last and then S (Pos) /= ' ' loop
+                  Pos := Pos + 1;
+               end loop;
+               return S (B .. Pos - 1);
+            end Tok;
+            Ft : Feature;
+         begin
+            Line_No := Line_No + 1;
+            if S'Length > 0 and then S (S'First) /= '#' then
+               Ft.Kind := To_Unbounded_String (Tok);
+               Ft.P1 := Real'Value (Tok);
+               Ft.P2 := Real'Value (Tok);
+               declare
+                  N : constant Natural := Natural'Value (Tok);
+               begin
+                  for I in 1 .. N loop
+                     declare
+                        La : constant Real := Real'Value (Tok);
+                        Lo : constant Real := Real'Value (Tok);
+                     begin
+                        Ft.Pts.Append ((La, Lo));
+                     end;
+                  end loop;
+               end;
+               Features.Append (Ft);
+            end if;
+         exception
+            when Constraint_Error =>
+               Put_Line (Path & ":" & Line_No'Image & ": bad line ignored");
+         end;
+      end loop;
+      Close (F);
+
+      --  spans first: bridge decks depend on them
+      for Ft of Features loop
+         if Ft.Kind = "CABLESTAYED" and then Natural (Ft.Pts.Length) = 2 then
+            Spans.Append ((Ft.Pts (1), Ft.Pts (2), Ft.P1, Ft.P2));
+            Add_Cable_Stayed (L, Spans.Last_Element);
+         end if;
+      end loop;
+      for Ft of Features loop
+         declare
+            K : constant String := To_String (Ft.Kind);
+         begin
+            if Bridges_Only and then K in "BLDG" | "TWY" | "APRON" then
+               null;
+            elsif K = "BLDG" then
+               Add_Building (L, Ft.Pts, Ft.P1, Ft.P2);
+               N_Bldg := N_Bldg + 1;
+            elsif K = "TWY" then
+               Add_Ribbon (L, Ft.Pts, Ft.P1, 2.0);
+               N_Twy := N_Twy + 1;
+            elsif K = "APRON" then
+               Add_Area (L, Ft.Pts, 3.0);
+               N_Apron := N_Apron + 1;
+            elsif K = "BRIDGE" then
+               Add_Bridge (L, Ft.Pts, Ft.P1, Ft.P2 > 0.5);
+               N_Bridge := N_Bridge + 1;
+            end if;
+         end;
+      end loop;
+      Put_Line ("Scenery: " & Simple_Name (Path) & ":" & N_Bldg'Image & " buildings," & N_Twy'Image
+                & " taxiways," & N_Apron'Image & " aprons," & N_Bridge'Image & " bridge ways,"
+                & Spans.Length'Image & " cable-stayed spans");
+   end Load_File;
+
+   Have_Origin : Boolean := False;
+
+   --  Load one .osf file into the OSM layer (the first file sets the layer origin)
+   procedure Load_One (Path : String) is
+   begin
+      if not Have_Origin then
+         --  origin: first coordinate of the first file is good enough
+         declare
+            F : File_Type;
+         begin
+            Open (F, In_File, Path);
+            while not End_Of_File (F) loop
+               declare
+                  S : constant String := Get_Line (F);
+                  Sp : Natural := 0;
+                  Fields : array (1 .. 6) of Natural := (others => 0);
+                  C : Natural := 0;
+               begin
+                  if S'Length > 0 and then S (S'First) /= '#' then
+                     for I in S'Range loop
+                        if S (I) = ' ' then
+                           C := C + 1;
+                           exit when C > 6;
+                           Fields (C) := I;
+                        end if;
+                     end loop;
+                     Sp := Fields (6);
+                     Set_Origin (OSM_Layer, Real'Value (S (Fields (4) + 1 .. Fields (5) - 1)),
+                                 Real'Value (S (Fields (5) + 1 .. (if Sp = 0 then S'Last else Sp - 1))));
+                     Have_Origin := True;
+                     exit;
+                  end if;
+               end;
+            end loop;
+            Close (F);
+         end;
+      end if;
+      Load_File (OSM_Layer, Path);
+      OSM_Layer.Dirty := True;
+   end Load_One;
+
+   procedure Load_OSM_Dir (Dir : String) is
+      Search : Search_Type;
+      Ent    : Directory_Entry_Type;
+   begin
+      if not Exists (Dir) then
+         return;
+      end if;
+      Start_Search (Search, Dir, "*.osf");
+      while More_Entries (Search) loop
+         Get_Next_Entry (Search, Ent);
+         Load_One (Full_Name (Ent));
+      end loop;
+      End_Search (Search);
+   end Load_OSM_Dir;
+
+   --  OSM-derived scenery is not shipped: it is fetched from Overpass on first use
+   --  (tools/fetch_osm.py, in the background) and loaded as soon as it arrives.
+   Fetch_Path : Unbounded_String;     --  file we are waiting for ("" = none)
+   Fetch_Next : Ada.Calendar.Time := Ada.Calendar.Clock;
+
+   procedure Load_Scenery (Data_Dir, Cache_Dir : String) is
+      Region : constant String := Cache_Dir & "/scenery/oresund.osf";
+   begin
+      Load_OSM_Dir (Data_Dir & "/scenery");          --  hand-made scenery, if any
+      Load_OSM_Dir (Cache_Dir & "/scenery");
+      if not Exists (Region) then
+         declare
+            use GNAT.OS_Lib;
+            Py : GNAT.OS_Lib.String_Access := Locate_Exec_On_Path ("python3");
+            Args : Argument_List :=
+              (new String'("tools/fetch_osm.py"), new String'("oresund"), new String'("--bridges-only"),
+               new String'("--out"), new String'(Cache_Dir & "/scenery"));
+            Pid : Process_Id;
+         begin
+            if Py = null or else not Is_Regular_File ("tools/fetch_osm.py") then
+               Put_Line ("Scenery: Øresund Bridge data missing; run: python3 tools/fetch_osm.py --bridges-only");
+            else
+               Put_Line ("Scenery: fetching Øresund Bridge data from OpenStreetMap in the background");
+               Pid := Non_Blocking_Spawn (Py.all, Args);
+               if Pid /= Invalid_Pid then
+                  Fetch_Path := To_Unbounded_String (Region);
+               end if;
+            end if;
+            Free (Py);
+            for A of Args loop
+               Free (A);
+            end loop;
+         end;
+      end if;
+   end Load_Scenery;
+
+   ------------------------------------------------------------------
+   --  GL
+   ------------------------------------------------------------------
+   Lit_VS : constant String :=
+     "layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_normal; layout(location=2) in vec3 a_color;" &
+     ASCII.LF & "uniform mat4 u_vp; uniform mat4 u_model;" & ASCII.LF &
+     "out vec3 v_normal; out vec3 v_color; out vec3 v_world;" & ASCII.LF &
+     "void main() { vec4 w = u_model * vec4(a_pos, 1.0); v_world = w.xyz; v_normal = mat3(u_model) * a_normal;" &
+     " v_color = a_color; gl_Position = u_vp * w; }";
+
+   Lit_FS : constant String :=
+     Shaders.Fog_GLSL &
+     "uniform vec3 u_sun; uniform vec3 u_sun_color; uniform vec3 u_ambient;" & ASCII.LF &
+     "in vec3 v_normal; in vec3 v_color; in vec3 v_world; out vec4 frag;" & ASCII.LF &
+     "void main() { vec3 n = normalize(v_normal); if (!gl_FrontFacing) n = -n;" &
+     " float d = max(dot(n, u_sun), 0.0);" &
+     " vec3 c = v_color * (u_ambient + u_sun_color * d * 0.9);" &
+     " frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
+
+   Decal_VS : constant String :=
+     "layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_uvk; layout(location=2) in vec3 a_info;" &
+     ASCII.LF & "uniform mat4 u_vp; uniform mat4 u_model;" & ASCII.LF &
+     "out vec3 v_uvk; flat out vec3 v_info; out vec3 v_world;" & ASCII.LF &
+     "void main() { vec4 w = u_model * vec4(a_pos, 1.0); v_world = w.xyz; v_uvk = a_uvk; v_info = a_info;" &
+     " gl_Position = u_vp * w; }";
+
+   Decal_FS : constant String :=
+     Shaders.Fog_GLSL &
+     "uniform vec3 u_sun; uniform vec3 u_sun_color; uniform vec3 u_ambient;" & ASCII.LF &
+     "in vec3 v_uvk; flat in vec3 v_info; in vec3 v_world; out vec4 frag;" & ASCII.LF &
+     "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }" & ASCII.LF &
+     "float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);" &
+     " return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }" &
+     ASCII.LF &
+     --  7-segment glyphs: 0-9, L, R(as P), C
+     "const int GLYPH[13] = int[13](63, 6, 91, 79, 102, 109, 125, 7, 127, 111, 56, 115, 57);" & ASCII.LF &
+     "bool glyph(vec2 p, int code) {" &
+     "  if (code > 12 || p.x < 0.0 || p.x > 3.0 || p.y < 0.0 || p.y > 9.0) return false;" &
+     "  int m = GLYPH[code]; float s = 0.9;" &
+     "  bool hi = p.y > 4.5;" &
+     "  if ((m & 1) != 0 && p.y > 9.0 - s) return true;" &
+     "  if ((m & 8) != 0 && p.y < s) return true;" &
+     "  if ((m & 64) != 0 && abs(p.y - 4.5) < s * 0.5) return true;" &
+     "  if ((m & 2) != 0 && hi && p.x > 3.0 - s) return true;" &
+     "  if ((m & 4) != 0 && !hi && p.x > 3.0 - s) return true;" &
+     "  if ((m & 32) != 0 && hi && p.x < s) return true;" &
+     "  if ((m & 16) != 0 && !hi && p.x < s) return true;" &
+     "  return false; }" & ASCII.LF &
+     "bool designator(vec2 p, int code) {" &       --  p: x across (m, 0 = centre), y along from start of band
+     "  int num = code / 16; int suf = code - num * 16; if (num == 15) return false;" &
+     "  float ny = (suf < 15) ? 12.0 : 0.0;" &
+     "  if (suf < 15 && glyph(vec2(p.x + 1.5, p.y), suf)) return true;" &
+     "  return glyph(vec2(p.x + 4.5, p.y - ny), num / 10) || glyph(vec2(p.x - 1.5, p.y - ny), num - (num / 10) * 10); }" &
+     ASCII.LF &
+     "void main() { int kind = int(v_uvk.z + 0.5); vec3 col; float m = 0.0;" &
+     "  vec2 wp = v_world.xy;" &
+     "  if (kind <= 1) {" &
+     "    float L = v_info.x, W = v_info.y, hw = W * 0.5; float x = v_uvk.x * hw, v = v_uvk.y;" &
+     "    float n = noise(vec2(x, v) * 0.15) * 0.5 + noise(vec2(x, v) * 1.3) * 0.5;" &
+     "    if (kind == 1) { col = vec3(0.30, 0.36, 0.20) * (0.8 + 0.4 * n); } else {" &
+     "      col = vec3(0.24, 0.24, 0.25) * (0.8 + 0.35 * n);" &
+     "      bool atLe = v < L * 0.5; float d = atLe ? v : L - v; float xs = atLe ? x : -x;" &
+     "      int code = int(v_info.z + 0.5); int c = atLe ? code / 1024 : code - (code / 1024) * 1024;" &
+     "      if (abs(x) > hw - 1.8 && abs(x) < hw - 0.9 && W > 20.0) m = 1.0;" &
+     "      if (d > 6.0 && d < 36.0 && abs(x) < hw - 3.0 && abs(x) > 1.5 && fract(abs(x) / 3.6) < 0.5) m = 1.0;" &
+     "      if (designator(vec2(xs, d - 42.0), c)) m = 1.0;" &
+     "      if (d > 90.0 && abs(x) < 0.45 && fract(v / 50.0) < 0.6) m = 1.0;" &
+     "      if (L > 1200.0 && d > 400.0 && d < 445.0 && abs(x) > 6.0 && abs(x) < 16.0) m = 1.0;" &
+     "      if (L > 1500.0 && d > 150.0 && d < 172.0 && abs(x) > 6.0 && abs(x) < 9.0) m = 1.0;" &
+     "      if (L > 1800.0 && d > 600.0 && d < 622.0 && abs(x) > 6.0 && abs(x) < 9.0) m = 1.0;" &
+     "      col = mix(col, vec3(0.82, 0.82, 0.80) * (0.9 + 0.1 * n), m * (0.85 + 0.15 * n)); }" &
+     "  } else if (kind == 2) {" &
+     "    float n = noise(wp * 0.2); col = vec3(0.27, 0.27, 0.28) * (0.85 + 0.3 * n);" &
+     "    if (abs(v_uvk.x * v_info.y * 0.5) < 0.3) col = vec3(0.75, 0.62, 0.12);" &
+     "  } else {" &
+     "    float n = noise(wp * 0.25) * 0.6 + noise(wp * 2.0) * 0.4;" &
+     "    col = vec3(0.47, 0.47, 0.45) * (0.85 + 0.3 * n);" &
+     "    vec2 g = fract(wp / 7.5); if (min(g.x, g.y) < 0.012) col *= 0.8; }" &
+     "  vec3 c = col * (u_ambient + u_sun_color * max(u_sun.z, 0.0) * 0.9);" &
+     "  frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
+
+   Light_VS : constant String :=
+     "layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_size; layout(location=2) in vec3 a_color;" &
+     ASCII.LF & "uniform mat4 u_vp; uniform mat4 u_model; uniform float u_night; uniform float u_time;" & ASCII.LF &
+     "out vec3 v_color; out float v_fade;" & ASCII.LF &
+     "void main() { vec4 w = u_model * vec4(a_pos, 1.0); float d = length(w.xyz);" &
+     " float blink = (a_size.z > 0.5) ? step(0.5, fract(u_time * 0.75)) * 0.8 + 0.2 : 1.0;" &
+     " float bright = max(u_night, step(1.5, a_size.y));" &
+     " v_color = a_color * blink; v_fade = clamp(1.0 - d / 25000.0, 0.0, 1.0) * mix(0.35, 1.0, bright)" &
+     "   * (a_size.y < 0.75 ? u_night : 1.0);" &
+     " gl_PointSize = clamp(a_size.x * 2500.0 / max(d, 1.0), 1.5, 9.0 + 40.0 * step(1.5, a_size.y)) * mix(0.6, 1.0, bright);" &
+     " gl_Position = u_vp * w; }";
+
+   Light_FS : constant String :=
+     "in vec3 v_color; in float v_fade; out vec4 frag;" & ASCII.LF &
+     "void main() { vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.0) discard;" &
+     " float a = exp(-r * 3.0) * v_fade; frag = vec4(v_color * a, a); }";
+
+   procedure Init_GL is
+   begin
+      Lit_Prog := Shaders.Build (Lit_VS, Lit_FS, "a_pos,a_normal,a_color");
+      Decal_Prog := Shaders.Build (Decal_VS, Decal_FS, "a_pos,a_uvk,a_info");
+      Light_Prog := Shaders.Build (Light_VS, Light_FS, "a_pos,a_size,a_color");
+      GL_Ready := True;
+   end Init_GL;
+
+   procedure Upload_If_Dirty (L : in out Layer) is
+   begin
+      if L.Dirty and GL_Ready then
+         Upload (L.Decals, L.M_Decals);
+         Upload (L.Objects, L.M_Objects);
+         Upload (L.Lines, L.M_Lines);
+         Upload (L.Lights, L.M_Lights);
+         Clear (L.Decals);
+         Clear (L.Objects);
+         Clear (L.Lines);
+         Clear (L.Lights);
+         L.Dirty := False;
+      end if;
+   end Upload_If_Dirty;
+
+   Have_Runways : Boolean := False;
+   Runway_Busy  : Boolean := False;
+
+   procedure Update (Cam_Lat, Cam_Lon : Real) is
+   begin
+      if not Have_Runways then
+         Build_Runways (Runway_Layer, Cam_Lat, Cam_Lon);     --  first time: synchronous
+         Have_Runways := True;
+      elsif Runway_Busy then
+         if Runway_Done.Is_Set then
+            --  swap in the new layer (builders hold packed arrays, so this is cheap)
+            Runway_Done.Reset;
+            Runway_Busy := False;
+            Clear (Runway_Layer.Decals);
+            Clear (Runway_Layer.Lights);
+            Runway_Layer.Origin_Lat := Pending_Runways.Origin_Lat;
+            Runway_Layer.Origin_Lon := Pending_Runways.Origin_Lon;
+            Runway_Layer.Origin := Pending_Runways.Origin;
+            Runway_Layer.To_ENU := Pending_Runways.To_ENU;
+            Runway_Layer.Decals.Packed := Pending_Runways.Decals.Packed;
+            Runway_Layer.Lights.Packed := Pending_Runways.Lights.Packed;
+            Pending_Runways.Decals.Packed := null;
+            Pending_Runways.Lights.Packed := null;
+            Runway_Layer.Dirty := True;
+         end if;
+      elsif Geo.Distance (Cam_Lat, Cam_Lon, Runway_Layer.Origin_Lat, Runway_Layer.Origin_Lon)
+          > Runway_Radius * 0.5
+      then
+         Runway_Busy := True;
+         Runway_Builder.Build (Cam_Lat, Cam_Lon);
+      end if;
+      --  waiting for the background OSM fetch: look for the file every 2 s
+      if Length (Fetch_Path) > 0 and then Ada.Calendar.">" (Ada.Calendar.Clock, Fetch_Next) then
+         Fetch_Next := Ada.Calendar."+" (Ada.Calendar.Clock, 2.0);
+         if Exists (To_String (Fetch_Path)) then
+            Load_One (To_String (Fetch_Path));
+            Put_Line ("Scenery: loaded " & To_String (Fetch_Path));
+            Fetch_Path := Null_Unbounded_String;
+         end if;
+      end if;
+      Upload_If_Dirty (Runway_Layer);
+      if OSM_Layer.Dirty and GL_Ready then
+         for K in Advent_Index loop
+            Upload (Advent_B (K), Advent_M (K));
+            Clear (Advent_B (K));
+         end loop;
+      end if;
+      Upload_If_Dirty (OSM_Layer);
+   end Update;
+
+   procedure Set_Common (Prog : GLuint) is
+      F : Render_Ctx.Frame_State renames Render_Ctx.Frame;
+   begin
+      Use_Program (Prog);
+      Shaders.Set (Prog, "u_vp", F.VP);
+      Shaders.Set (Prog, "u_sun", Float (F.Sun_Dir.X), Float (F.Sun_Dir.Y), Float (F.Sun_Dir.Z));
+      Shaders.Set (Prog, "u_sun_color", Float (F.Sun_Color.X), Float (F.Sun_Color.Y), Float (F.Sun_Color.Z));
+      Shaders.Set (Prog, "u_ambient", Float (F.Ambient.X), Float (F.Ambient.Y), Float (F.Ambient.Z));
+      Shaders.Set (Prog, "u_fog_color", Float (F.Fog_Color.X), Float (F.Fog_Color.Y), Float (F.Fog_Color.Z));
+      Shaders.Set (Prog, "u_fog_dist", Float (F.Fog_Dist));
+   end Set_Common;
+
+   function Model_Of (L : Layer) return Mat4 is (Render_Ctx.Model (L.Origin, Transpose (L.To_ENU)));
+
+   procedure Draw is
+   begin
+      --  ground decals: pulled toward the camera in depth so they win over terrain
+      Set_Common (Decal_Prog);
+      Enable (GL_POLYGON_OFFSET_FILL);
+      Polygon_Offset (-2.0, -8.0);
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access) loop
+         Shaders.Set (Decal_Prog, "u_model", Model_Of (L.all));
+         Draw (L.M_Decals);
+      end loop;
+      Disable (GL_POLYGON_OFFSET_FILL);
+
+      Set_Common (Lit_Prog);
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access) loop
+         Shaders.Set (Lit_Prog, "u_model", Model_Of (L.all));
+         Draw (L.M_Objects);
+         Draw (L.M_Lines, GL_LINES);
+      end loop;
+   end Draw;
+
+   procedure Begin_Lit (Model : Mat4) is
+   begin
+      Set_Common (Lit_Prog);
+      Shaders.Set (Lit_Prog, "u_model", Model);
+   end Begin_Lit;
+
+   procedure Begin_Lights (Model : Mat4) is
+   begin
+      Use_Program (Light_Prog);
+      Shaders.Set (Light_Prog, "u_vp", Render_Ctx.Frame.VP);
+      Shaders.Set (Light_Prog, "u_night", Float (Night_Factor));
+      Shaders.Set (Light_Prog, "u_time", Float (Render_Ctx.Frame.Time_S));
+      Shaders.Set (Light_Prog, "u_model", Model);
+      Enable (GL_PROGRAM_POINT_SIZE);
+      Enable (GL_BLEND);
+      Blend_Func (GL_ONE, GL_ONE);
+      Depth_Mask (GL_FALSE);
+   end Begin_Lights;
+
+   procedure Begin_Decal (Model : Mat4) is
+   begin
+      Set_Common (Decal_Prog);
+      Shaders.Set (Decal_Prog, "u_model", Model);
+      Enable (GL_POLYGON_OFFSET_FILL);
+      Polygon_Offset (-2.0, -8.0);
+   end Begin_Decal;
+
+   procedure End_Decal is
+   begin
+      Disable (GL_POLYGON_OFFSET_FILL);
+   end End_Decal;
+
+   procedure End_Lights is
+   begin
+      Depth_Mask (GL_TRUE);
+      Disable (GL_BLEND);
+   end End_Lights;
+
+   procedure Draw_Lights is
+   begin
+      Use_Program (Light_Prog);
+      Shaders.Set (Light_Prog, "u_vp", Render_Ctx.Frame.VP);
+      Shaders.Set (Light_Prog, "u_night", Float (Night_Factor));
+      Shaders.Set (Light_Prog, "u_time", Float (Render_Ctx.Frame.Time_S));
+      Enable (GL_PROGRAM_POINT_SIZE);
+      Enable (GL_BLEND);
+      Blend_Func (GL_ONE, GL_ONE);
+      Depth_Mask (GL_FALSE);
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access) loop
+         Shaders.Set (Light_Prog, "u_model", Model_Of (L.all));
+         Draw (L.M_Lights, GL_POINTS);
+      end loop;
+      --  advent candles (Advent_Candles already applies the 15:00 - 08:00 burning time)
+      if Advent_Lit > 0 then
+         Shaders.Set (Light_Prog, "u_model", Model_Of (OSM_Layer));
+         for K in 1 .. Advent_Index (Natural'Min (Advent_Lit, 4)) loop
+            Draw (Advent_M (K), GL_POINTS);
+         end loop;
+      end if;
+      Depth_Mask (GL_TRUE);
+      Disable (GL_BLEND);
+   end Draw_Lights;
+
+   --  days since 2000-01-01 for a civil date (H. Hinnant's algorithm)
+   function Days_From_Civil (Y0, M, D : Integer) return Integer is
+      Y   : constant Integer := (if M <= 2 then Y0 - 1 else Y0);
+      Era : constant Integer := (if Y >= 0 then Y else Y - 399) / 400;
+      Yoe : constant Integer := Y - Era * 400;
+      Doy : constant Integer := (153 * (if M > 2 then M - 3 else M + 9) + 2) / 5 + D - 1;
+      Doe : constant Integer := Yoe * 365 + Yoe / 4 - Yoe / 100 + Doy;
+   begin
+      return Era * 146_097 + Doe - 719_468 - 10_957;
+   end Days_From_Civil;
+
+   procedure Civil_From_Days (Days : Integer; Y, M, D : out Integer) is
+      Z   : constant Integer := Days + 10_957 + 719_468;
+      Era : constant Integer := (if Z >= 0 then Z else Z - 146_096) / 146_097;
+      Doe : constant Integer := Z - Era * 146_097;
+      Yoe : constant Integer := (Doe - Doe / 1460 + Doe / 36_524 - Doe / 146_096) / 365;
+      Doy : constant Integer := Doe - (365 * Yoe + Yoe / 4 - Yoe / 100);
+      Mp  : constant Integer := (5 * Doy + 2) / 153;
+   begin
+      D := Doy - (153 * Mp + 2) / 5 + 1;
+      M := (if Mp < 10 then Mp + 3 else Mp - 9);
+      Y := Yoe + Era * 400 + (if M <= 2 then 1 else 0);
+   end Civil_From_Days;
+
+   function Advent_Candles (Seconds_J2000 : Real) return Natural is
+      --  local (Danish/Swedish winter) time: UTC+1; J2000 epoch is 2000-01-01 12:00 UTC
+      Local_S : constant Real := Seconds_J2000 + 43_200.0 + 3_600.0;
+      Day  : constant Integer := Integer (Real'Floor (Local_S / 86_400.0));
+      Hour : constant Real := (Local_S - Real (Day) * 86_400.0) / 3_600.0;
+      --  the lights burn 15:00 .. 08:00; a night belongs to the day it started
+      Eve  : Integer;
+      Y, M, D : Integer;
+   begin
+      if Hour >= 15.0 then
+         Eve := Day;
+      elsif Hour < 8.0 then
+         Eve := Day - 1;
+      else
+         return 0;                               --  daytime: off
+      end if;
+      Civil_From_Days (Eve, Y, M, D);
+      if M = 1 and then D = 1 then
+         return 4;                               --  all four stay on until 1 January
+      end if;
+      declare
+         Dec24 : constant Integer := Days_From_Civil (Y, 12, 24);
+         --  day 1 (2000-01-02) was a Sunday
+         Adv4  : constant Integer := Dec24 - (Dec24 - 1) mod 7;   --  last Sunday on or before 24 Dec
+         Adv1  : constant Integer := Adv4 - 21;
+      begin
+         if Eve < Adv1 then
+            return 0;
+         end if;
+         return Natural'Min (4, (Eve - Adv1) / 7 + 1);
+      end;
+   end Advent_Candles;
+
+   procedure Set_Date (Seconds_J2000 : Real) is
+   begin
+      Advent_Lit := Advent_Candles (Seconds_J2000);
+   end Set_Date;
+end Scenery;

@@ -1,0 +1,46 @@
+--  Man-made scenery:
+--   * runways for every airport near the camera (OurAirports, global),
+--     with procedural markings and runway lights
+--   * OpenStreetMap features from cache/scenery/*.osf files (fetched by
+--     tools/fetch_osm.py on first run): bridges; with --no-osm also
+--     taxiways, aprons and buildings
+with Math3D; use Math3D;
+
+package Scenery is
+
+   --  Load all .osf files in Dir (CPU side)
+   procedure Load_OSM_Dir (Dir : String);
+   --  Load <Data_Dir>/scenery and <Cache_Dir>/scenery; if the Øresund file is missing,
+   --  fetch it in the background (tools/fetch_osm.py) and load it when it arrives
+   procedure Load_Scenery (Data_Dir, Cache_Dir : String);
+
+   procedure Init_GL;
+
+   --  Per frame: rebuild the runway layer when the camera moved far
+   procedure Update (Cam_Lat, Cam_Lon : Real);
+
+   procedure Draw;          --  opaque geometry
+   procedure Draw_Lights;   --  additive light points (after everything opaque)
+
+   --  Shared shaders for other renderers (aircraft model etc.)
+   procedure Begin_Lit (Model : Mat4);      --  lit (pos, normal, colour) meshes
+   --  Light points: a1 = (size, kind, blink).  kind 1: normal (dimmed by day),
+   --  2: always bright (afterburner), 0.5: only at night (street lights)
+   procedure Begin_Lights (Model : Mat4);   --  light points; call End_Lights after
+   procedure End_Lights;
+   procedure Begin_Decal (Model : Mat4);    --  runway/taxiway/apron decals; call End_Decal after
+   procedure End_Decal;
+
+   --  When OSM vector tiles supply buildings, taxiways and aprons worldwide,
+   --  only bridges are taken from the .osf scenery files
+   Bridges_Only : Boolean := False;
+
+   --  Simulated date (each frame): lights the Øresund Bridge pylon tops like advent
+   --  candles, one more each Advent Sunday, all four until 1 January;
+   --  lit 15:00 - 08:00 local time
+   procedure Set_Date (Seconds_J2000 : Real);
+   function Advent_Candles (Seconds_J2000 : Real) return Natural;
+
+   --  0 = day, 1 = night (controls light intensity)
+   Night_Factor : Real := 0.0;
+end Scenery;

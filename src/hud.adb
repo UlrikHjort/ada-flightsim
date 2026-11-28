@@ -1,0 +1,1166 @@
+with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
+with Ada.Strings.Fixed;      use Ada.Strings.Fixed;
+with Ada.Calendar;
+with Ada.Calendar.Formatting;
+with Ada.Strings.Unbounded;  use Ada.Strings.Unbounded;
+with Gtkada.Types;
+with Glib;                   use Glib;
+with Cairo;                  use Cairo;
+with Math3D;                 use Math3D;
+with Sim; use type Sim.View_Kind;
+with Aircraft; use type Aircraft.Panel_Kind;
+with Terrain;
+with Vector_Tiles;
+with Weather;
+with Joystick;
+with Nav; use type Nav.Station_Kind;
+with Geo;
+with Airports; use type Airports.Navaid_Kind;
+with Sound;
+with Capture;
+
+package body HUD is
+
+   Cr : Cairo_Context;
+   Max_G : Real := 1.0;
+
+   type Real_List is array (Positive range <>) of Real;
+   type String_Array is array (Positive range <>) of Unbounded_String;
+
+   --  Real-valued wrappers -------------------------------------------------
+   procedure Color (R, G, B : Real; A : Real := 1.0) is
+   begin
+      Set_Source_Rgba (Cr, Gdouble (R), Gdouble (G), Gdouble (B), Gdouble (A));
+   end Color;
+   procedure Move (X, Y : Real) is begin Move_To (Cr, Gdouble (X), Gdouble (Y)); end Move;
+   procedure Line (X, Y : Real) is begin Line_To (Cr, Gdouble (X), Gdouble (Y)); end Line;
+   procedure Width (W : Real) is begin Set_Line_Width (Cr, Gdouble (W)); end Width;
+   procedure Circle (X, Y, R : Real) is
+   begin
+      New_Path (Cr);
+      Arc (Cr, Gdouble (X), Gdouble (Y), Gdouble (R), 0.0, Gdouble (2.0 * Pi));
+   end Circle;
+   procedure Arc_Path (X, Y, R, A0, A1 : Real) is
+   begin
+      New_Path (Cr);
+      Arc (Cr, Gdouble (X), Gdouble (Y), Gdouble (R), Gdouble (A0), Gdouble (A1));
+   end Arc_Path;
+   procedure Rect (X, Y, W, H : Real) is
+   begin
+      Rectangle (Cr, Gdouble (X), Gdouble (Y), Gdouble (W), Gdouble (H));
+   end Rect;
+   procedure Font (Size : Real; Bold : Boolean := False; Mono : Boolean := False) is
+   begin
+      Select_Font_Face (Cr, (if Mono then "Monospace" else "Sans"), Cairo_Font_Slant_Normal,
+                        (if Bold then Cairo_Font_Weight_Bold else Cairo_Font_Weight_Normal));
+      Set_Font_Size (Cr, Gdouble (Size));
+   end Font;
+   function Text_Width (S : String) return Real is
+      E : aliased Cairo_Text_Extents;
+      P : constant Gtkada.Types.Chars_Ptr := Gtkada.Types.New_String (S);
+   begin
+      Text_Extents (Cr, P, E'Access);
+      Gtkada.Types.g_free (P);
+      return Real (E.X_Advance);
+   end Text_Width;
+   procedure Text (X, Y : Real; S : String) is
+   begin
+      Move (X, Y);
+      Show_Text (Cr, S);
+   end Text;
+   procedure Text_C (X, Y : Real; S : String) is   --  centred
+   begin
+      Text (X - Text_Width (S) / 2.0, Y, S);
+   end Text_C;
+
+   function I (X : Real) return String is (Trim (Integer'Image (Integer (X)), Ada.Strings.Left));
+   function Pad (X : Integer; W : Positive) return String is
+      S : constant String := Trim (Integer'Image (abs X), Ada.Strings.Left);
+   begin
+      return (if S'Length < W then (W - S'Length) * '0' & S else S);
+   end Pad;
+   --  fixed-point formatting with N decimals
+   function Fix (X : Real; N : Natural := 1) return String is
+      Scale : constant Real := 10.0 ** N;
+      V : constant Long_Long_Integer := Long_Long_Integer (abs X * Scale);
+      Whole : constant String := Trim (Long_Long_Integer'Image (V / Long_Long_Integer (Scale)), Ada.Strings.Left);
+      Frac : constant String := Trim (Long_Long_Integer'Image (V mod Long_Long_Integer (Scale) + Long_Long_Integer (Scale)),
+                                      Ada.Strings.Left);
+   begin
+      return (if X < 0.0 and V /= 0 then "-" else "") & Whole
+        & (if N > 0 then "." & Frac (Frac'First + 1 .. Frac'Last) else "");
+   end Fix;
+
+   --  Gauges ---------------------------------------------------------------
+   procedure Bezel (X, Y, R : Real) is
+   begin
+      Circle (X, Y, R + 4.0);
+      Color (0.18, 0.18, 0.19);
+      Fill (Cr);
+      Circle (X, Y, R);
+      Color (0.05, 0.05, 0.06);
+      Fill (Cr);
+   end Bezel;
+
+   procedure Needle (X, Y, R, Ang : Real; W : Real := 3.0; Frac : Real := 0.85) is
+   begin
+      Width (W);
+      Color (0.95, 0.95, 0.95);
+      Move (X, Y);
+      Line (X + Cos (Ang) * R * Frac, Y + Sin (Ang) * R * Frac);
+      Stroke (Cr);
+      Circle (X, Y, W * 1.2);
+      Fill (Cr);
+   end Needle;
+
+   procedure Ticks (X, Y, R, A0, A1 : Real; N : Positive; Len : Real; W : Real := 1.5) is
+   begin
+      Width (W);
+      Color (0.9, 0.9, 0.9);
+      for K in 0 .. N loop
+         declare
+            A : constant Real := A0 + (A1 - A0) * Real (K) / Real (N);
+         begin
+            Move (X + Cos (A) * (R - Len), Y + Sin (A) * (R - Len));
+            Line (X + Cos (A) * (R - 2.0), Y + Sin (A) * (R - 2.0));
+         end;
+      end loop;
+      Stroke (Cr);
+   end Ticks;
+
+   procedure Airspeed (X, Y, R : Real) is
+      M   : Aircraft.Model renames Aircraft.Current;
+      Max : constant Real := (if M.Asi_Max > 0.0 then M.Asi_Max else 200.0);
+      Step : constant Real := Max / 10.0;
+      A0  : constant Real := -Pi / 2.0;
+      function Ang (V : Real) return Real is (A0 + Clamp (V, 0.0, Max) / Max * 2.0 * Pi * 0.92);
+      procedure Band (V0, V1, Rr : Real; Wd : Real) is
+      begin
+         Width (Wd);
+         Arc_Path (X, Y, Rr, Ang (V0), Ang (V1));
+         Stroke (Cr);
+      end Band;
+   begin
+      Bezel (X, Y, R);
+      if M.White_Hi > 0.0 then
+         Color (0.9, 0.9, 0.9); Band (M.White_Lo, M.White_Hi, R * 0.80, R * 0.06);
+      end if;
+      if M.Green_Hi > 0.0 then
+         Color (0.1, 0.75, 0.2); Band (M.Green_Lo, M.Green_Hi, R * 0.88, R * 0.07);
+      end if;
+      if M.Yellow_Hi > 0.0 then
+         Color (0.95, 0.8, 0.1); Band (M.Green_Hi, M.Yellow_Hi, R * 0.88, R * 0.07);
+         Color (0.9, 0.1, 0.1); Band (M.Yellow_Hi - 1.0, M.Yellow_Hi + 2.0, R * 0.88, R * 0.12);
+      end if;
+      Ticks (X, Y, R, Ang (0.0), Ang (Max), 20, R * 0.12);
+      Font (R * 0.16, True);
+      Color (0.95, 0.95, 0.95);
+      for V in 1 .. 9 loop
+         declare
+            A : constant Real := Ang (Real (V) * Step);
+         begin
+            Text_C (X + Cos (A) * R * 0.62, Y + Sin (A) * R * 0.62 + R * 0.06, I (Real (V) * Step));
+         end;
+      end loop;
+      Font (R * 0.12);
+      Text_C (X, Y + R * 0.38, "KNOTS");
+      Needle (X, Y, R, Ang (Sim.Plane.IAS_Kt));
+   end Airspeed;
+
+   procedure Attitude (X, Y, R : Real) is
+      Px_Deg : constant Real := R / 28.0;
+   begin
+      Bezel (X, Y, R);
+      Save (Cr);
+      Circle (X, Y, R - 2.0);
+      Clip (Cr);
+      Translate (Cr, Gdouble (X), Gdouble (Y));
+      Rotate (Cr, Gdouble (-Sim.Plane.Roll * Deg));
+      Translate (Cr, 0.0, Gdouble (Sim.Plane.Pitch * Px_Deg));
+      Color (0.25, 0.55, 0.9);
+      Rect (-2.0 * R, -4.0 * R, 4.0 * R, 4.0 * R);
+      Fill (Cr);
+      Color (0.55, 0.35, 0.15);
+      Rect (-2.0 * R, 0.0, 4.0 * R, 4.0 * R);
+      Fill (Cr);
+      Color (1.0, 1.0, 1.0);
+      Width (2.0);
+      Move (-2.0 * R, 0.0); Line (2.0 * R, 0.0);
+      Stroke (Cr);
+      Width (1.5);
+      for P in -6 .. 6 loop
+         if P /= 0 then
+            declare
+               Yp : constant Real := -Real (P) * 5.0 * Px_Deg;
+               Hw : constant Real := (if P mod 2 = 0 then R * 0.28 else R * 0.14);
+            begin
+               Move (-Hw, Yp); Line (Hw, Yp);
+            end;
+         end if;
+      end loop;
+      Stroke (Cr);
+      Restore (Cr);
+      --  bank scale
+      Save (Cr);
+      Translate (Cr, Gdouble (X), Gdouble (Y));
+      Width (2.0);
+      Color (1.0, 1.0, 1.0);
+      for B of Real_List'(-60.0, -45.0, -30.0, -20.0, -10.0, 10.0, 20.0, 30.0, 45.0, 60.0) loop
+         declare
+            A : constant Real := (B - 90.0) * Deg;
+            L : constant Real := (if abs B = 30.0 or abs B = 60.0 then R * 0.14 else R * 0.08);
+         begin
+            Move (Cos (A) * (R - 2.0), Sin (A) * (R - 2.0));
+            Line (Cos (A) * (R - 2.0 - L), Sin (A) * (R - 2.0 - L));
+         end;
+      end loop;
+      Stroke (Cr);
+      Rotate (Cr, Gdouble (-Sim.Plane.Roll * Deg));
+      Color (1.0, 0.85, 0.1);
+      Move (0.0, -R + 4.0); Line (-R * 0.06, -R + 16.0); Line (R * 0.06, -R + 16.0); Close_Path (Cr);
+      Fill (Cr);
+      Restore (Cr);
+      --  fixed aircraft symbol
+      Color (1.0, 0.75, 0.05);
+      Width (4.0);
+      Move (X - R * 0.55, Y); Line (X - R * 0.18, Y); Line (X - R * 0.08, Y + R * 0.08);
+      Move (X + R * 0.55, Y); Line (X + R * 0.18, Y); Line (X + R * 0.08, Y + R * 0.08);
+      Stroke (Cr);
+      Circle (X, Y, 3.5);
+      Fill (Cr);
+   end Attitude;
+
+   procedure Altimeter (X, Y, R : Real) is
+      Ft : constant Real := Sim.Plane.Alt / 0.3048 - 3.7;   --  CG height minus pitot offset ~ indicated
+      function Ang (Frac : Real) return Real is (-Pi / 2.0 + Frac * 2.0 * Pi);
+   begin
+      Bezel (X, Y, R);
+      Ticks (X, Y, R, Ang (0.0), Ang (1.0), 50, R * 0.07, 1.0);
+      Ticks (X, Y, R, Ang (0.0), Ang (1.0), 10, R * 0.14, 2.0);
+      Font (R * 0.18, True);
+      Color (0.95, 0.95, 0.95);
+      for K in 0 .. 9 loop
+         Text_C (X + Cos (Ang (Real (K) / 10.0)) * R * 0.66, Y + Sin (Ang (Real (K) / 10.0)) * R * 0.66 + R * 0.07,
+                 I (Real (K)));
+      end loop;
+      --  digital drum
+      Color (0.0, 0.0, 0.0);
+      Rect (X - R * 0.42, Y + R * 0.18, R * 0.84, R * 0.24);
+      Fill (Cr);
+      Font (R * 0.19, True, True);
+      Color (0.95, 0.95, 0.95);
+      Text_C (X, Y + R * 0.36, I (Real'Floor (Ft / 10.0) * 10.0));
+      Font (R * 0.11);
+      Color (0.7, 0.7, 0.7);
+      Text_C (X, Y - R * 0.3, "QNH " & I (Sim.Wx.QNH_HPa));
+      Width (5.0);
+      Color (0.95, 0.95, 0.95);
+      Move (X, Y);
+      Line (X + Cos (Ang (Ft / 10_000.0)) * R * 0.45, Y + Sin (Ang (Ft / 10_000.0)) * R * 0.45);
+      Stroke (Cr);
+      Needle (X, Y, R, Ang (Ft / 1000.0 - Real'Floor (Ft / 1000.0)), 2.5, 0.9);
+   end Altimeter;
+
+   procedure Turn_Coordinator (X, Y, R : Real) is
+      P : Vec3 renames Sim.Plane.Omega;
+      Phi : constant Real := Sim.Plane.Roll * Deg;
+      Yaw_Rate : constant Real := (P.Y * Sin (Phi) + P.Z * Cos (Phi)) / Real'Max (Cos (Sim.Plane.Pitch * Deg), 0.2);
+      Tilt : constant Real := Clamp (Yaw_Rate / (3.0 * Deg) * 20.0, -40.0, 40.0) * Deg;
+      Ball : constant Real := Clamp (-Sim.Plane.Beta * 0.06, -1.0, 1.0);
+   begin
+      Bezel (X, Y, R);
+      Width (2.5);
+      Color (0.95, 0.95, 0.95);
+      for A of Real_List'(0.0, 20.0, -20.0) loop
+         declare
+            Aa : constant Real := (A + 180.0) * Deg;
+            Ab : constant Real := (A) * Deg;
+         begin
+            Move (X + Cos (Aa) * R * 0.92, Y + Sin (Aa) * R * 0.92 + (if A = 0.0 then 0.0 else 0.0));
+            Line (X + Cos (Aa) * R * 0.78, Y + Sin (Aa) * R * 0.78);
+            Move (X + Cos (Ab) * R * 0.92, Y + Sin (Ab) * R * 0.92);
+            Line (X + Cos (Ab) * R * 0.78, Y + Sin (Ab) * R * 0.78);
+         end;
+      end loop;
+      Stroke (Cr);
+      Save (Cr);
+      Translate (Cr, Gdouble (X), Gdouble (Y));
+      Rotate (Cr, Gdouble (Tilt));
+      Width (4.0);
+      Move (-R * 0.7, 0.0); Line (R * 0.7, 0.0);
+      Move (0.0, 0.0); Line (0.0, -R * 0.22);
+      Stroke (Cr);
+      Circle (0.0, 0.0, R * 0.1);
+      Fill (Cr);
+      Restore (Cr);
+      --  inclinometer
+      Color (0.15, 0.15, 0.15);
+      Rect (X - R * 0.5, Y + R * 0.4, R * 1.0, R * 0.2);
+      Fill (Cr);
+      Color (0.95, 0.95, 0.95);
+      Width (1.5);
+      Move (X - R * 0.09, Y + R * 0.4); Line (X - R * 0.09, Y + R * 0.6);
+      Move (X + R * 0.09, Y + R * 0.4); Line (X + R * 0.09, Y + R * 0.6);
+      Stroke (Cr);
+      Color (0.0, 0.0, 0.0);
+      Circle (X + Ball * R * 0.4, Y + R * 0.5, R * 0.08);
+      Fill (Cr);
+      Font (R * 0.11);
+      Color (0.8, 0.8, 0.8);
+      Text_C (X, Y - R * 0.45, "TURN COORDINATOR");
+      Text (X - R * 0.85, Y + R * 0.28, "L");
+      Text (X + R * 0.75, Y + R * 0.28, "R");
+   end Turn_Coordinator;
+
+   procedure Heading_Ind (X, Y, R : Real) is
+      Hdg : constant Real := Sim.Plane.Heading;
+   begin
+      Bezel (X, Y, R);
+      Save (Cr);
+      Translate (Cr, Gdouble (X), Gdouble (Y));
+      Rotate (Cr, Gdouble (-Hdg * Deg));
+      Width (1.5);
+      Color (0.9, 0.9, 0.9);
+      for K in 0 .. 71 loop
+         declare
+            A : constant Real := Real (K) * 5.0 * Deg - Pi / 2.0;
+            L : constant Real := (if K mod 2 = 0 then R * 0.12 else R * 0.07);
+         begin
+            Move (Cos (A) * (R - 3.0), Sin (A) * (R - 3.0));
+            Line (Cos (A) * (R - 3.0 - L), Sin (A) * (R - 3.0 - L));
+         end;
+      end loop;
+      Stroke (Cr);
+      Font (R * 0.17, True);
+      for K in 0 .. 11 loop
+         declare
+            Lbl : constant String :=
+              (case K is when 0 => "N", when 3 => "E", when 6 => "S", when 9 => "W", when others => I (Real (K * 3)));
+         begin
+            Save (Cr);
+            Rotate (Cr, Gdouble (Real (K) * 30.0 * Deg));
+            Text_C (0.0, -R * 0.62, Lbl);
+            Restore (Cr);
+         end;
+      end loop;
+      Restore (Cr);
+      --  lubber line and aircraft
+      Color (1.0, 0.6, 0.1);
+      Width (3.0);
+      Move (X, Y - R + 2.0); Line (X, Y - R * 0.78);
+      Stroke (Cr);
+      Color (0.95, 0.95, 0.95);
+      Width (3.0);
+      Move (X, Y - R * 0.3); Line (X, Y + R * 0.3);
+      Move (X - R * 0.25, Y - R * 0.02); Line (X + R * 0.25, Y - R * 0.02);
+      Move (X - R * 0.1, Y + R * 0.25); Line (X + R * 0.1, Y + R * 0.25);
+      Stroke (Cr);
+      Font (R * 0.14, True, True);
+      Color (0.0, 0.0, 0.0);
+      Rect (X - R * 0.22, Y + R * 0.36, R * 0.44, R * 0.2);
+      Fill (Cr);
+      Color (1.0, 1.0, 1.0);
+      Text_C (X, Y + R * 0.51, Pad (Integer (Hdg) mod 360, 3));
+      --  ADF bearing pointer (yellow), relative to the heading card
+      declare
+         A : constant Nav.Indication := Nav.ADF_Indication (Sim.Plane);
+      begin
+         if A.Valid then
+            declare
+               Ang : constant Real := (A.Bearing - Hdg - 90.0) * Deg;
+            begin
+               Color (1.0, 0.85, 0.1);
+               Width (3.0);
+               Move (X - Cos (Ang) * R * 0.75, Y - Sin (Ang) * R * 0.75);
+               Line (X + Cos (Ang) * R * 0.75, Y + Sin (Ang) * R * 0.75);
+               Stroke (Cr);
+               Move (X + Cos (Ang) * R * 0.78, Y + Sin (Ang) * R * 0.78);
+               Line (X + Cos (Ang + 2.7) * R * 0.6, Y + Sin (Ang + 2.7) * R * 0.6);
+               Line (X + Cos (Ang - 2.7) * R * 0.6, Y + Sin (Ang - 2.7) * R * 0.6);
+               Close_Path (Cr);
+               Fill (Cr);
+            end;
+         end if;
+      end;
+   end Heading_Ind;
+
+   --  NAV1 course deviation indicator with glide slope and DME
+   procedure CDI (X, Y, R : Real) is
+      Ind : constant Nav.Indication := Nav.NAV1_Indication (Sim.Plane);
+      Is_ILS : constant Boolean := Nav.NAV1.Kind = Nav.ILS;
+   begin
+      Bezel (X, Y, R);
+      --  OBS card
+      Save (Cr);
+      Translate (Cr, Gdouble (X), Gdouble (Y));
+      Rotate (Cr, Gdouble (-Nav.OBS * Deg));
+      Width (1.2);
+      Color (0.85, 0.85, 0.85);
+      for K in 0 .. 35 loop
+         declare
+            A : constant Real := Real (K) * 10.0 * Deg - Pi / 2.0;
+            L : constant Real := (if K mod 3 = 0 then R * 0.12 else R * 0.06);
+         begin
+            Move (Cos (A) * (R - 3.0), Sin (A) * (R - 3.0));
+            Line (Cos (A) * (R - 3.0 - L), Sin (A) * (R - 3.0 - L));
+         end;
+      end loop;
+      Stroke (Cr);
+      Font (R * 0.13, True);
+      for K in 0 .. 3 loop
+         Save (Cr);
+         Rotate (Cr, Gdouble (Real (K) * 90.0 * Deg));
+         Text_C (0.0, -R * 0.7, (case K is when 0 => "N", when 1 => "E", when 2 => "S", when others => "W"));
+         Restore (Cr);
+      end loop;
+      Restore (Cr);
+      --  dots
+      Color (0.9, 0.9, 0.9);
+      for K in -5 .. 5 loop
+         if K /= 0 then
+            Circle (X + Real (K) * R * 0.11, Y, 2.0);
+            Fill (Cr);
+            Circle (X, Y + Real (K) * R * 0.11, 2.0);
+            Fill (Cr);
+         end if;
+      end loop;
+      if Ind.Valid then
+         --  course needle
+         Width (3.0);
+         Color (1.0, 1.0, 1.0);
+         Move (X + Ind.Needle * R * 0.55, Y - R * 0.55);
+         Line (X + Ind.Needle * R * 0.55, Y + R * 0.55);
+         Stroke (Cr);
+         --  TO / FROM
+         Color (1.0, 1.0, 1.0);
+         Font (R * 0.13, True);
+         Text_C (X + R * 0.45, Y - R * 0.2, (if Ind.To_From > 0 then "TO" else "FR"));
+         if Is_ILS then
+            if Ind.GS_Valid then
+               Color (1.0, 1.0, 1.0);
+               Move (X - R * 0.55, Y - Ind.GS_Needle * R * 0.55);
+               Line (X + R * 0.55, Y - Ind.GS_Needle * R * 0.55);
+               Stroke (Cr);
+            else
+               Color (0.9, 0.15, 0.1);
+               Rect (X - R * 0.62, Y - R * 0.38, R * 0.18, R * 0.12);
+               Fill (Cr);
+               Font (R * 0.09, True);
+               Color (1.0, 1.0, 1.0);
+               Text (X - R * 0.61, Y - R * 0.29, "GS");
+            end if;
+         end if;
+      else
+         Color (0.9, 0.15, 0.1);
+         Rect (X - R * 0.2, Y - R * 0.45, R * 0.4, R * 0.15);
+         Fill (Cr);
+         Font (R * 0.11, True);
+         Color (1.0, 1.0, 1.0);
+         Text_C (X, Y - R * 0.34, "NAV");
+      end if;
+      --  labels: station ident and DME
+      Font (R * 0.12, True, True);
+      Color (0.3, 1.0, 0.4);
+      Text_C (X, Y + R * 0.72, (if Nav.NAV1.Kind = Nav.None then "----"
+                                 else To_String (Nav.NAV1.Ident)
+                                      & (if Ind.DME_Valid then " " & Fix (Ind.DME_NM, 1) & "nm" else "")));
+      Font (R * 0.1);
+      Color (0.8, 0.8, 0.8);
+      Text_C (X, Y - R * 0.82, (if Is_ILS then "ILS" else "OBS " & Pad (Integer (Nav.OBS) mod 360, 3)));
+   end CDI;
+
+   procedure VSI (X, Y, R : Real) is
+      function Ang (V : Real) return Real is (Pi + Clamp (V, -2000.0, 2000.0) / 2000.0 * Pi * 0.9);
+   begin
+      Bezel (X, Y, R);
+      Ticks (X, Y, R, Ang (-2000.0), Ang (2000.0), 20, R * 0.1);
+      Font (R * 0.17, True);
+      Color (0.95, 0.95, 0.95);
+      for K in -4 .. 4 loop
+         declare
+            A : constant Real := Ang (Real (K) * 500.0);
+         begin
+            Text_C (X + Cos (A) * R * 0.64, Y + Sin (A) * R * 0.64 + R * 0.06, I (Real (abs K) * 5.0));
+         end;
+      end loop;
+      Font (R * 0.11);
+      Text_C (X + R * 0.15, Y - R * 0.12, "UP");
+      Text_C (X + R * 0.15, Y + R * 0.2, "DOWN");
+      Text_C (X + R * 0.15, Y + R * 0.42, "100 FT/MIN");
+      Needle (X, Y, R, Ang (Sim.Plane.VS_Fpm));
+   end VSI;
+
+   procedure Tach (X, Y, R : Real) is
+      function Ang (V : Real) return Real is (Pi * 0.75 + Clamp (V, 0.0, 3500.0) / 3500.0 * Pi * 1.5);
+   begin
+      Bezel (X, Y, R);
+      Color (0.1, 0.75, 0.2);
+      Width (R * 0.08);
+      Arc_Path (X, Y, R * 0.86, Ang (2100.0), Ang (2700.0));
+      Stroke (Cr);
+      Ticks (X, Y, R, Ang (0.0), Ang (3500.0), 7, R * 0.14);
+      Font (R * 0.17, True);
+      Color (0.95, 0.95, 0.95);
+      for K in 0 .. 7 loop
+         Text_C (X + Cos (Ang (Real (K) * 500.0)) * R * 0.62, Y + Sin (Ang (Real (K) * 500.0)) * R * 0.62 + R * 0.06,
+                 I (Real (K) * 5.0));
+      end loop;
+      Font (R * 0.11);
+      Text_C (X, Y + R * 0.45, "RPM x100");
+      Needle (X, Y, R, Ang (Sim.Plane.RPM));
+   end Tach;
+
+   procedure Panel (W, H : Real) is
+      --  6 gauges + tachometer + levers/annunciators need about 19.5 R of width
+      R   : constant Real := Real'Min (Real'Min (230.0, H * 0.3) * 0.42, W / 21.8);
+      Ph  : constant Real := R / 0.42;
+      Top : constant Real := H - Ph;
+      Gap : constant Real := R * 2.25;
+      X0  : Real := (W - R * 21.8) / 2.0 + R * 1.1;
+      Cy  : constant Real := Top + Ph / 2.0;
+   begin
+      Color (0.11, 0.11, 0.12, 0.92);
+      Rect (0.0, Top, W, Ph);
+      Fill (Cr);
+      Color (0.22, 0.22, 0.24);
+      Rect (0.0, Top, W, 3.0);
+      Fill (Cr);
+      Airspeed (X0, Cy, R);           X0 := X0 + Gap;
+      Attitude (X0, Cy, R);           X0 := X0 + Gap;
+      Altimeter (X0, Cy, R);          X0 := X0 + Gap;
+      Turn_Coordinator (X0, Cy, R);   X0 := X0 + Gap;
+      Heading_Ind (X0, Cy, R);        X0 := X0 + Gap;
+      VSI (X0, Cy, R);                X0 := X0 + Gap;
+      CDI (X0, Cy, R);                X0 := X0 + Gap;
+      Tach (X0, Cy, R * 0.8);         X0 := X0 + Gap * 0.85;
+      --  throttle, flaps, trim column
+      declare
+         Bx : constant Real := X0 - R * 0.6;
+         By : constant Real := Top + Ph * 0.12;
+         Bh : constant Real := Ph * 0.62;
+         procedure Bar (Xb : Real; Frac : Real; Label : String; C1, C2, C3 : Real) is
+         begin
+            Color (0.05, 0.05, 0.05);
+            Rect (Xb, By, R * 0.22, Bh);
+            Fill (Cr);
+            Color (C1, C2, C3);
+            Rect (Xb, By + Bh * (1.0 - Clamp (Frac, 0.0, 1.0)), R * 0.22, Bh * Clamp (Frac, 0.0, 1.0));
+            Fill (Cr);
+            Font (R * 0.12, True);
+            Color (0.85, 0.85, 0.85);
+            Text_C (Xb + R * 0.11, By + Bh + R * 0.2, Label);
+         end Bar;
+      begin
+         Bar (Bx, Sim.Ctl.Throttle, "THR", 0.2, 0.4, 0.95);
+         Bar (Bx + R * 0.45, Sim.Plane.Flap_Deg / 30.0, "FLAP", 0.9, 0.9, 0.9);
+         --  trim: centred bar
+         Color (0.05, 0.05, 0.05);
+         Rect (Bx + R * 0.9, By, R * 0.22, Bh);
+         Fill (Cr);
+         Color (0.3, 0.85, 0.3);
+         Rect (Bx + R * 0.9, By + Bh / 2.0 - Sim.Ctl.Trim * Bh - 2.0, R * 0.22, 4.0);
+         Fill (Cr);
+         Font (R * 0.12, True);
+         Color (0.85, 0.85, 0.85);
+         Text_C (Bx + R * 1.01, By + Bh + R * 0.2, "TRIM");
+         --  annunciators
+         Font (R * 0.13, True);
+         if Sim.Ctl.Parking_Brake then
+            Color (1.0, 0.25, 0.2);
+            Text (Bx + R * 1.35, By + R * 0.25, "PARK BRK");
+         elsif Sim.Ctl.Brake > 0.0 then
+            Color (1.0, 0.7, 0.2);
+            Text (Bx + R * 1.35, By + R * 0.25, "BRAKES");
+         end if;
+         if Sim.Plane.Stall_Warn then
+            Color (1.0, 0.15, 0.1);
+            Text (Bx + R * 1.35, By + R * 0.6, "STALL");
+         end if;
+         Color (0.8, 0.8, 0.8);
+         Font (R * 0.12, False, True);
+         Text (Bx + R * 1.35, By + R * 0.95, "G  " & Fix (Sim.Plane.G_Load));
+         Text (Bx + R * 1.35, By + R * 1.2, "AGL" & I (Sim.Plane.AGL / 0.3048) & "ft");
+         Text (Bx + R * 1.35, By + R * 1.45, "GS " & I (Sim.Plane.GS_Kt) & "kt");
+      end;
+   end Panel;
+
+
+   procedure Text_Box (X, Y : Real; Lines : String_Array; Size : Real := 14.0);
+
+   --  F-16 style head-up display ---------------------------------------------
+   procedure Hud_Green (A : Real := 1.0) is
+   begin
+      Color (0.3, 1.0, 0.45, A);
+   end Hud_Green;
+
+   procedure Fighter_Hud (W, H : Real) is
+      P     : Aircraft.State renames Sim.Plane;
+      Cx    : constant Real := W / 2.0;
+      Cy    : constant Real := H * 0.45;
+      Px_Deg : constant Real := H / Sim.Fov_Deg;          --  screen pixels per degree
+      Sc    : constant Real := Real'Max (H / 900.0, 0.7);  --  symbol scale
+      Fpm_X : constant Real := Cx + P.Beta * Px_Deg * 0.0 - 0.0;
+      Fpm_Y : constant Real := Cy + P.Alpha * Px_Deg;      --  velocity vector is AoA below the nose
+      Roll  : constant Real := P.Roll * Deg;
+      Box_W : constant Real := 90.0 * Sc;
+   begin
+      Set_Line_Width (Cr, Gdouble (1.6 * Sc));
+      Hud_Green;
+      --  boresight / waterline
+      Move (Cx - 22.0 * Sc, Cy); Line (Cx - 10.0 * Sc, Cy); Line (Cx - 5.0 * Sc, Cy + 7.0 * Sc);
+      Line (Cx, Cy); Line (Cx + 5.0 * Sc, Cy + 7.0 * Sc); Line (Cx + 10.0 * Sc, Cy); Line (Cx + 22.0 * Sc, Cy);
+      Stroke (Cr);
+
+      --  pitch ladder, centred on the flight path marker, rotated by roll
+      Save (Cr);
+      Rectangle (Cr, Gdouble (Cx - W * 0.32), Gdouble (Cy - H * 0.34), Gdouble (W * 0.64), Gdouble (H * 0.62));
+      Clip (Cr);
+      Translate (Cr, Gdouble (Fpm_X), Gdouble (Fpm_Y));
+      Rotate (Cr, Gdouble (-Roll));
+      for K in -18 .. 18 loop
+         declare
+            Ang : constant Real := Real (K) * 5.0;
+            Yp  : constant Real := (P.Pitch - P.Alpha - Ang) * Px_Deg;   --  relative to the flight path
+            Hw  : constant Real := (if K = 0 then 160.0 else 70.0) * Sc;
+            Gap : constant Real := 30.0 * Sc;
+         begin
+            if abs Yp < H * 0.6 then
+               if K < 0 then
+                  Set_Dash (Cr, (1 => 8.0, 2 => 6.0), 0.0);
+               end if;
+               Move (-Hw, Yp); Line (-Gap, Yp);
+               Move (Gap, Yp); Line (Hw, Yp);
+               if K /= 0 then
+                  Move (-Hw, Yp); Line (-Hw, Yp + (if K > 0 then 8.0 else -8.0) * Sc);
+                  Move (Hw, Yp); Line (Hw, Yp + (if K > 0 then 8.0 else -8.0) * Sc);
+               end if;
+               Stroke (Cr);
+               Set_Dash (Cr, (1 .. 0 => 0.0), 0.0);
+               if K /= 0 then
+                  Font (13.0 * Sc, True);
+                  Text (Hw + 6.0 * Sc, Yp + 5.0 * Sc, I (abs Ang));
+                  Text (-Hw - 26.0 * Sc, Yp + 5.0 * Sc, I (abs Ang));
+               end if;
+            end if;
+         end;
+      end loop;
+      Restore (Cr);
+
+      --  flight path marker
+      Circle (Fpm_X, Fpm_Y, 7.0 * Sc);
+      Stroke (Cr);
+      Move (Fpm_X - 18.0 * Sc, Fpm_Y); Line (Fpm_X - 7.0 * Sc, Fpm_Y);
+      Move (Fpm_X + 7.0 * Sc, Fpm_Y); Line (Fpm_X + 18.0 * Sc, Fpm_Y);
+      Move (Fpm_X, Fpm_Y - 7.0 * Sc); Line (Fpm_X, Fpm_Y - 15.0 * Sc);
+      Stroke (Cr);
+
+      --  airspeed (left) and altitude (right) boxes with moving tapes
+      declare
+         Lx : constant Real := Cx - W * 0.25;
+         Rx : constant Real := Cx + W * 0.25;
+         procedure Tape (X : Real; Value, Step_Val, Px_Per_Step : Real; Left : Boolean) is
+            Base : constant Real := Real'Floor (Value / Step_Val) * Step_Val;
+         begin
+            for K in -4 .. 4 loop
+               declare
+                  V : constant Real := Base + Real (K) * Step_Val;
+                  Yt : constant Real := Cy - (V - Value) / Step_Val * Px_Per_Step;
+               begin
+                  if abs (Yt - Cy) > 16.0 * Sc then
+                     Move ((if Left then X + Box_W / 2.0 else X - Box_W / 2.0), Yt);
+                     Line ((if Left then X + Box_W / 2.0 - 10.0 * Sc else X - Box_W / 2.0 + 10.0 * Sc), Yt);
+                     Stroke (Cr);
+                     Font (12.0 * Sc);
+                     Text_C (X, Yt + 4.0 * Sc, I (V));
+                  end if;
+               end;
+            end loop;
+         end Tape;
+      begin
+         Tape (Lx, P.IAS_Kt, 20.0, 34.0 * Sc, True);
+         Tape (Rx, P.Alt / 0.3048, 200.0, 34.0 * Sc, False);
+         Color (0.0, 0.0, 0.0, 0.35);
+         Rect (Lx - Box_W / 2.0, Cy - 14.0 * Sc, Box_W, 28.0 * Sc);
+         Rect (Rx - Box_W / 2.0, Cy - 14.0 * Sc, Box_W, 28.0 * Sc);
+         Fill (Cr);
+         Hud_Green;
+         Rect (Lx - Box_W / 2.0, Cy - 14.0 * Sc, Box_W, 28.0 * Sc);
+         Rect (Rx - Box_W / 2.0, Cy - 14.0 * Sc, Box_W, 28.0 * Sc);
+         Stroke (Cr);
+         Font (18.0 * Sc, True, True);
+         Text_C (Lx, Cy + 7.0 * Sc, I (P.IAS_Kt));
+         Text_C (Rx, Cy + 7.0 * Sc, I (Real'Floor (P.Alt / 0.3048 / 10.0) * 10.0));
+         Font (14.0 * Sc, True, True);
+         --  data blocks outside the tapes
+         Text (Lx - Box_W / 2.0 - 100.0 * Sc, Cy - 20.0 * Sc, "AOA " & Fix (P.Alpha, 1));
+         Text (Lx - Box_W / 2.0 - 100.0 * Sc, Cy + 5.0 * Sc, "M  " & Fix (P.Mach, 2));
+         Text (Lx - Box_W / 2.0 - 100.0 * Sc, Cy + 30.0 * Sc, "G  " & Fix (P.G_Load, 1));
+         Text (Lx - Box_W / 2.0 - 100.0 * Sc, Cy + 55.0 * Sc, "MX " & Fix (Max_G, 1));
+         Text (Rx + Box_W / 2.0 + 14.0 * Sc, Cy - 20.0 * Sc, "QNH " & I (Sim.Wx.QNH_HPa));
+         Text (Rx + Box_W / 2.0 + 14.0 * Sc, Cy + 5.0 * Sc, "VS  " & I (P.VS_Fpm));
+         Text (Rx + Box_W / 2.0 + 14.0 * Sc, Cy + 30.0 * Sc, "AGL " & I (P.AGL / 0.3048));
+      end;
+
+      --  heading tape (top)
+      declare
+         Ty : constant Real := Cy - H * 0.3;
+         Pxd : constant Real := 6.0 * Sc;
+         Base : constant Integer := Integer (Real'Floor (P.Heading / 5.0)) * 5;
+      begin
+         for K in -6 .. 7 loop
+            declare
+               Hd : constant Integer := Base + K * 5;
+               Xt : constant Real := Cx + (Real (Hd) - P.Heading) * Pxd;
+            begin
+               if abs (Xt - Cx) < 45.0 * Pxd then
+                  Move (Xt, Ty); Line (Xt, Ty + (if Hd mod 10 = 0 then 10.0 else 5.0) * Sc);
+                  Stroke (Cr);
+                  if Hd mod 10 = 0 then
+                     Font (12.0 * Sc);
+                     Text_C (Xt, Ty - 4.0 * Sc, Pad ((Hd / 10) mod 36, 2));
+                  end if;
+               end if;
+            end;
+         end loop;
+         Move (Cx, Ty + 14.0 * Sc); Line (Cx - 6.0 * Sc, Ty + 22.0 * Sc); Line (Cx + 6.0 * Sc, Ty + 22.0 * Sc);
+         Close_Path (Cr);
+         Stroke (Cr);
+         Font (14.0 * Sc, True, True);
+         Text_C (Cx, Ty - 22.0 * Sc, Pad (Integer (P.Heading) mod 360, 3));
+      end;
+
+      --  ILS / NAV deviation (localizer bar, glide slope bar) and DME
+      declare
+         Ind : constant Nav.Indication := Nav.NAV1_Indication (P);
+         Sz  : constant Real := 110.0 * Sc;
+      begin
+         if Ind.Valid then
+            Hud_Green;
+            Set_Line_Width (Cr, Gdouble (2.0 * Sc));
+            Move (Cx + Ind.Needle * Sz, Cy - Sz); Line (Cx + Ind.Needle * Sz, Cy + Sz);
+            Stroke (Cr);
+            if Ind.GS_Valid then
+               Move (Cx - Sz, Cy - Ind.GS_Needle * Sz); Line (Cx + Sz, Cy - Ind.GS_Needle * Sz);
+               Stroke (Cr);
+            end if;
+            Set_Line_Width (Cr, Gdouble (1.6 * Sc));
+            Font (14.0 * Sc, True, True);
+            Text (Cx + W * 0.25 + Box_W / 2.0 + 14.0 * Sc, Cy + 55.0 * Sc,
+                  To_String (Nav.NAV1.Ident) & (if Ind.DME_Valid then " " & Fix (Ind.DME_NM, 1) else ""));
+         end if;
+      end;
+
+      --  status line (bottom)
+      declare
+         By : constant Real := Cy + H * 0.36;
+         Thr : constant Real := Sim.Ctl.Throttle;
+      begin
+         Font (15.0 * Sc, True, True);
+         Text (Cx - 150.0 * Sc, By,
+               (if P.Afterburner then "AB " elsif Thr > 0.94 then "MIL" else "THR") & " " & I (Thr * 100.0) & "%"
+               & "  N1 " & I (P.N1 * 100.0) & "%");
+         Text (Cx - 150.0 * Sc, By + 20.0 * Sc,
+               (if P.Gear_Pos > 0.99 then "GEAR DN" elsif P.Gear_Pos < 0.01 then "       " else "GEAR TR")
+               & (if P.Speedbrake_Pos > 0.05 then "  SPD BRK" else "")
+               & (if Sim.Ctl.Flaps > 0 then "  FLAPS" else "")
+               & (if Sim.Ctl.Parking_Brake and P.On_Ground then "  PARK BRK" else ""));
+         if P.Alpha > Aircraft.Current.Alpha_Limit - 2.0 and not P.On_Ground then
+            Color (1.0, 0.3, 0.2);
+            Font (22.0 * Sc, True);
+            Text_C (Cx, Cy + 60.0 * Sc, "AOA LIMIT");
+         end if;
+         if P.Gear_Pos < 0.99 and then P.AGL < 300.0 and then P.VS_Fpm < -300.0 and then not P.On_Ground then
+            Color (1.0, 0.3, 0.2);
+            Font (22.0 * Sc, True);
+            Text_C (Cx, Cy + 90.0 * Sc, "GEAR");
+         end if;
+      end;
+   end Fighter_Hud;
+
+   --  compact data block for the outside views of the jet
+   procedure Fighter_Data (W, H : Real) is
+      P : Aircraft.State renames Sim.Plane;
+   begin
+      Text_Box (W / 2.0 - 260.0, H - 30.0,
+        (1 => To_Unbounded_String
+           (I (P.IAS_Kt) & " KIAS   M " & Fix (P.Mach, 2) & "   " & I (P.Alt / 0.3048) & " FT   HDG "
+            & Pad (Integer (P.Heading) mod 360, 3) & "   G " & Fix (P.G_Load, 1) & "   "
+            & (if P.Afterburner then "AB" else "THR " & I (Sim.Ctl.Throttle * 100.0) & "%")
+            & (if P.Gear_Pos > 0.99 then "   GEAR DN" elsif P.Gear_Pos > 0.01 then "   GEAR TR" else "")
+            & (if P.Speedbrake_Pos > 0.05 then "   SPD BRK" else ""))), 15.0);
+   end Fighter_Data;
+
+
+   --  Heading-up moving map ----------------------------------------------------
+   procedure Moving_Map (W, H : Real) is
+      Rng   : constant Real := Sim.Map_Range_NM;
+      Side  : constant Real := Real'Min (400.0, H * 0.45);
+      X0    : constant Real := W - Side - 16.0;
+      Y0    : constant Real := (if Sim.Show_Panel and Aircraft.Current.Panel /= Aircraft.Hud
+                                then H - Real'Min (230.0, H * 0.3) - Side - 12.0 else H - Side - 16.0);
+      Ax    : constant Real := X0 + Side / 2.0;
+      Ay    : constant Real := Y0 + Side * 0.68;
+      Scale : constant Real := Side * 0.62 / (Rng * 1852.0);       --  px per metre
+      P     : Aircraft.State renames Sim.Plane;
+      Hdg   : constant Real := P.Heading;
+      procedure Project (Lat, Lon : Real; X, Y : out Real) is
+         D : constant Real := Geo.Distance (P.Lat, P.Lon, Lat, Lon);
+         B : constant Real := (Geo.Bearing (P.Lat, P.Lon, Lat, Lon) - Hdg) * Deg;
+      begin
+         X := Ax + Sin (B) * D * Scale;
+         Y := Ay - Cos (B) * D * Scale;
+      end Project;
+      function Visible (X, Y : Real) return Boolean is
+        (X > X0 + 4.0 and then X < X0 + Side - 4.0 and then Y > Y0 + 4.0 and then Y < Y0 + Side - 4.0);
+      Box_Deg : constant Real := Rng * 1852.0 * 1.6 / 111_000.0;
+   begin
+      Color (0.02, 0.05, 0.08, 0.85);
+      Rect (X0, Y0, Side, Side);
+      Fill (Cr);
+      Save (Cr);
+      Rect (X0, Y0, Side, Side);
+      Clip (Cr);
+      --  range ring
+      Color (0.3, 0.45, 0.6, 0.8);
+      Width (1.0);
+      Arc_Path (Ax, Ay, Side * 0.31, 0.0, 2.0 * Pi);
+      Stroke (Cr);
+      Arc_Path (Ax, Ay, Side * 0.62, 0.0, 2.0 * Pi);
+      Stroke (Cr);
+      --  airports and runways
+      for A of Airports.All_Airports loop
+         if A.First_Rwy /= 0 and then abs (A.Lat - P.Lat) < Box_Deg
+           and then abs (A.Lon - P.Lon) < Box_Deg / Real'Max (Cos (P.Lat * Deg), 0.2)
+         then
+            declare
+               X, Y : Real;
+            begin
+               Project (A.Lat, A.Lon, X, Y);
+               if Visible (X, Y) then
+                  Color (0.9, 0.9, 0.95);
+                  Width ((if To_String (A.Kind) = "large_airport" then 3.0 else 2.0));
+                  for I in A.First_Rwy .. A.Last_Rwy loop
+                     declare
+                        R : constant Airports.Runway := Airports.All_Runways (I);
+                        X1, Y1, X2, Y2 : Real;
+                     begin
+                        Project (R.Le.Lat, R.Le.Lon, X1, Y1);
+                        Project (R.He.Lat, R.He.Lon, X2, Y2);
+                        Move (X1, Y1);
+                        Line (X2, Y2);
+                     end;
+                  end loop;
+                  Stroke (Cr);
+                  if Rng <= 15.0 or else To_String (A.Kind) /= "small_airport" then
+                     Font (11.0, True, True);
+                     Color (0.6, 0.85, 1.0);
+                     Text (X + 6.0, Y - 6.0, To_String (A.Ident));
+                  end if;
+               end if;
+            end;
+         end if;
+      end loop;
+      --  navaids
+      for N of Airports.All_Navaids loop
+         if abs (N.Lat - P.Lat) < Box_Deg and then abs (N.Lon - P.Lon) < Box_Deg / Real'Max (Cos (P.Lat * Deg), 0.2) then
+            declare
+               X, Y : Real;
+            begin
+               Project (N.Lat, N.Lon, X, Y);
+               if Visible (X, Y) then
+                  Width (1.5);
+                  if N.Kind = Airports.VOR then
+                     Color (0.2, 0.9, 0.9);
+                     for K in 0 .. 6 loop
+                        declare
+                           A : constant Real := Real (K) * Pi / 3.0;
+                        begin
+                           if K = 0 then
+                              Move (X + 6.0 * Cos (A), Y + 6.0 * Sin (A));
+                           else
+                              Line (X + 6.0 * Cos (A), Y + 6.0 * Sin (A));
+                           end if;
+                        end;
+                     end loop;
+                     Stroke (Cr);
+                  else
+                     Color (0.9, 0.4, 0.9);
+                     Circle (X, Y, 4.0);
+                     Stroke (Cr);
+                  end if;
+                  Font (10.0, False, True);
+                  Text (X + 7.0, Y + 12.0, To_String (N.Ident));
+               end if;
+            end;
+         end if;
+      end loop;
+      --  NAV1 course line
+      if Nav.NAV1.Kind /= Nav.None then
+         declare
+            Crs : constant Real := (if Nav.NAV1.Kind = Nav.ILS then Nav.NAV1.Course else Nav.OBS);
+            O_Lat : constant Real := (if Nav.NAV1.Kind = Nav.ILS then Nav.NAV1.Thr_Lat else Nav.NAV1.Lat);
+            O_Lon : constant Real := (if Nav.NAV1.Kind = Nav.ILS then Nav.NAV1.Thr_Lon else Nav.NAV1.Lon);
+            E_Lat : Real := O_Lat;
+            E_Lon : Real := O_Lon;
+            X1, Y1, X2, Y2 : Real;
+            Len : constant Real := (if Nav.NAV1.Kind = Nav.ILS then -18_520.0 else 150_000.0);
+         begin
+            Geo.Offset (E_Lat, E_Lon, Len * Sin (Crs * Deg), Len * Cos (Crs * Deg));
+            Project (O_Lat, O_Lon, X1, Y1);
+            Project (E_Lat, E_Lon, X2, Y2);
+            Color (0.3, 1.0, 0.4, 0.9);
+            Width (2.0);
+            Set_Dash (Cr, (1 => 8.0, 2 => 5.0), 0.0);
+            Move (X1, Y1);
+            Line (X2, Y2);
+            Stroke (Cr);
+            Set_Dash (Cr, (1 .. 0 => 0.0), 0.0);
+         end;
+      end if;
+      Restore (Cr);
+      --  own aircraft
+      Color (1.0, 0.85, 0.1);
+      Width (2.5);
+      Move (Ax, Ay - 10.0); Line (Ax, Ay + 10.0);
+      Move (Ax - 9.0, Ay - 2.0); Line (Ax + 9.0, Ay - 2.0);
+      Move (Ax - 4.0, Ay + 8.0); Line (Ax + 4.0, Ay + 8.0);
+      Stroke (Cr);
+      --  frame and labels
+      Color (0.4, 0.55, 0.7);
+      Width (1.5);
+      Rect (X0, Y0, Side, Side);
+      Stroke (Cr);
+      Font (12.0, True, True);
+      Color (0.9, 0.95, 1.0);
+      Text (X0 + 8.0, Y0 + 18.0, "TRK " & Pad (Integer (Hdg) mod 360, 3) & "  GS " & I (P.GS_Kt));
+      Text (X0 + 8.0, Y0 + Side - 10.0, I (Rng) & " NM");
+      declare
+         Wd : constant Real := (Sim.Wx.Wind_From - Hdg + 180.0) * Deg;   --  arrow: direction the wind blows to
+         Wnd_X : constant Real := X0 + Side - 30.0;
+         Wy  : constant Real := Y0 + 30.0;
+      begin
+         if Sim.Wx.Wind_Kt >= 1.0 then
+            Color (0.6, 0.85, 1.0);
+            Width (2.0);
+            Move (Wnd_X - Sin (Wd) * 14.0, Wy + Cos (Wd) * 14.0);
+            Line (Wnd_X + Sin (Wd) * 14.0, Wy - Cos (Wd) * 14.0);
+            Stroke (Cr);
+            Circle (Wnd_X + Sin (Wd) * 14.0, Wy - Cos (Wd) * 14.0, 3.0);
+            Fill (Cr);
+            Font (10.0, False, True);
+            Text (Wnd_X - 18.0, Wy + 28.0, I (Sim.Wx.Wind_Kt) & "kt");
+         end if;
+      end;
+      if Nav.NAV1.Kind /= Nav.None then
+         Font (11.0, False, True);
+         Color (0.3, 1.0, 0.4);
+         Text (X0 + 8.0, Y0 + 34.0, "NAV1 " & To_String (Nav.NAV1.Ident) & " " & Fix (Nav.NAV1.Freq, 2));
+      end if;
+   end Moving_Map;
+
+   --  Text overlays ------------------------------------------------------------
+   procedure Text_Box (X, Y : Real; Lines : String_Array; Size : Real := 14.0) is
+      Max_W : Real := 0.0;
+      Lh : constant Real := Size * 1.35;
+   begin
+      Font (Size, False, True);
+      for L of Lines loop
+         Max_W := Real'Max (Max_W, Text_Width (To_String (L)));
+      end loop;
+      Color (0.0, 0.0, 0.0, 0.55);
+      Rect (X - 8.0, Y - Size - 4.0, Max_W + 16.0, Lh * Real (Lines'Length) + 8.0);
+      Fill (Cr);
+      Color (0.92, 0.95, 0.92);
+      for K in Lines'Range loop
+         Text (X, Y + Lh * Real (K - Lines'First), To_String (Lines (K)));
+      end loop;
+   end Text_Box;
+
+   function U (S : String) return Unbounded_String renames To_Unbounded_String;
+
+   function Utc_Time return String is
+      use Ada.Calendar;
+      Epoch : constant Time := Ada.Calendar.Formatting.Time_Of (2000, 1, 1, 12, 0, 0, 0.0, Time_Zone => 0);
+      Img : constant String := Ada.Calendar.Formatting.Image (Epoch + Duration (Sim.Clock_J2000), Time_Zone => 0);
+   begin
+      return Img (1 .. 16) & "Z";     --  "YYYY-MM-DD HH:MM"
+   end Utc_Time;
+
+   function Taf_Lines (Taf : String) return String_Array is
+      Result : String_Array (1 .. 12);
+      N : Natural := 0;
+      Cur : Unbounded_String;
+      P : Natural := Taf'First;
+   begin
+      while P <= Taf'Last loop
+         declare
+            E : Natural := P;
+         begin
+            while E <= Taf'Last and then Taf (E) not in ' ' | ASCII.LF | ASCII.CR loop
+               E := E + 1;
+            end loop;
+            declare
+               W : constant String := Taf (P .. E - 1);
+            begin
+               if W'Length > 0 then
+                  if (W in "TEMPO" | "BECMG" or else (W'Length >= 2 and then W (W'First .. W'First + 1) = "FM")
+                      or else (W'Length >= 4 and then W (W'First .. W'First + 3) = "PROB"))
+                    and then Length (Cur) > 0 and then N < Result'Last
+                  then
+                     N := N + 1;
+                     Result (N) := Cur;
+                     Cur := U ("    ");
+                  end if;
+                  Append (Cur, W & " ");
+               end if;
+            end;
+            P := E + 1;
+         end;
+      end loop;
+      if Length (Cur) > 0 and then N < Result'Last then
+         N := N + 1;
+         Result (N) := Cur;
+      end if;
+      return Result (1 .. N);
+   end Taf_Lines;
+
+   procedure Draw (Cr : Cairo.Cairo_Context; Width, Height : Integer) is
+      W : constant Real := Real (Width);
+      H : constant Real := Real (Height);
+      Wx : Weather.Conditions renames Sim.Wx;
+   begin
+      HUD.Cr := Cr;
+
+      --  top-left: location + weather
+      declare
+         Wind : constant String :=
+           (if Wx.Wind_Kt < 1.0 then "calm"
+            else Pad (Integer (Wx.Wind_From), 3) & "/" & Pad (Integer (Wx.Wind_Kt), 2) & "kt"
+                 & (if Wx.Gust_Kt > 0.0 then " G" & I (Wx.Gust_Kt) else ""));
+         Vis : constant String :=
+           (if Wx.Visibility_M >= 9999.0 then ">10km" else I (Wx.Visibility_M) & "m");
+         Lines : constant String_Array :=
+           (U (To_String (Sim.Start_Info)),
+            U (if Wx.Valid then To_String (Wx.Raw_Metar) else "METAR: waiting for weather ..."),
+            U ("Wind " & Wind & "  Vis " & Vis & "  T " & I (Wx.Temp_C) & "C  QNH " & I (Wx.QNH_HPa)
+               & "  " & Utc_Time & (if Sim.Real_Clock then "" else " (sim time)")
+               & (if Wx.Blended >= 2 then "  [" & I (Real (Wx.Blended)) & " stations]" else "")));
+      begin
+         Text_Box (16.0, 26.0, Lines, 13.0);
+      end;
+      if Sim.Show_Taf and then Length (Wx.Raw_Taf) > 0 then
+         Text_Box (16.0, 100.0, Taf_Lines (To_String (Wx.Raw_Taf)), 13.0);
+      end if;
+
+      --  top-right: status
+      declare
+         Lines : constant String_Array :=
+           (U ("FPS " & I (Sim.FPS) & "   view " & Sim.View_Kind'Image (Sim.View)
+               & (if Sim.Sim_Rate /= 1.0 then "   x" & I (Sim.Sim_Rate) else "")),
+            U ("Terrain tiles " & I (Real (Terrain.Tiles_Loaded)) & " (" & I (Real (Terrain.Tiles_Pending)) & " pending)"
+               & "  OSM " & I (Real (Vector_Tiles.Tiles_Loaded)) & " (" & I (Real (Vector_Tiles.Tiles_Pending)) & ")"),
+            U (Fix (Sim.Plane.Lat, 4) & "N " & Fix (Sim.Plane.Lon, 4) & "E  " & I (Sim.Plane.Alt / 0.3048) & "ft MSL"),
+            U (if Joystick.Connected then "Joystick: " & Joystick.Name else "Joystick: none (keyboard)"),
+            U ((if Sound.Muted then "Sound muted (M)" elsif Sound.Available then "Sound on (M)" else "Sound off")
+               & "   H = help"));
+         Max_W : Real := 0.0;
+      begin
+         Font (13.0, False, True);
+         for L of Lines loop
+            Max_W := Real'Max (Max_W, Text_Width (To_String (L)));
+         end loop;
+         Text_Box (W - 24.0 - Max_W, 26.0, Lines, 13.0);
+      end;
+
+      Max_G := Real'Max (Max_G, Sim.Plane.G_Load);
+      if Sim.Plane.On_Ground then
+         Max_G := 1.0;
+      end if;
+      if Aircraft.Current.Panel = Aircraft.Hud then
+         if Sim.View = Sim.Cockpit then
+            Fighter_Hud (W, H);
+         elsif Sim.Show_Panel then
+            Fighter_Data (W, H);
+         end if;
+      elsif Sim.Show_Panel then
+         Panel (W, H);
+      end if;
+
+      if Sim.Map_Range_NM > 0.0 then
+         Moving_Map (W, H);
+      end if;
+      if Sim.Message /= "" then
+         Font (15.0, False, True);
+         Text_Box (W / 2.0 - Text_Width (Sim.Message) / 2.0, 96.0, (1 => U (Sim.Message)), 15.0);
+      end if;
+
+      --  capture status
+      if Capture.Recording then
+         declare
+            T : constant Integer := Integer (Real'Floor (Capture.Recording_Seconds));
+         begin
+            Color (0.0, 0.0, 0.0, 0.55);
+            Rect (W / 2.0 - 70.0, 10.0, 140.0, 30.0);
+            Fill (Cr);
+            if T mod 2 = 0 then
+               Color (1.0, 0.1, 0.1);
+               Circle (W / 2.0 - 50.0, 25.0, 7.0);
+               Fill (Cr);
+            end if;
+            Font (16.0, True, True);
+            Color (1.0, 1.0, 1.0);
+            Text (W / 2.0 - 35.0, 31.0, "REC " & Pad (T / 60, 2) & ":" & Pad (T mod 60, 2));
+         end;
+      end if;
+      if Capture.Message /= "" then
+         Font (14.0, False, True);
+         Text_Box (W / 2.0 - Text_Width (Capture.Message) / 2.0, 66.0, (1 => U (Capture.Message)), 14.0);
+      end if;
+
+      --  centre messages
+      Font (34.0, True);
+      if Sim.Loading then
+         Color (1.0, 1.0, 1.0);
+         Text_C (W / 2.0, H * 0.35, "Loading scenery ...");
+         Font (16.0);
+         Text_C (W / 2.0, H * 0.35 + 30.0,
+                 "Downloading elevation and Sentinel-2 imagery (cached for next time)");
+      elsif Sim.Plane.Crashed then
+         Color (1.0, 0.2, 0.15);
+         Text_C (W / 2.0, H * 0.35, "CRASHED  -  press R to restart");
+      elsif Sim.Paused and then Sim.Dialogs_Open = 0 then
+         Color (1.0, 1.0, 1.0);
+         Text_C (W / 2.0, H * 0.35, "PAUSED");
+      end if;
+
+      if Sim.Show_Help then
+         Text_Box (W / 2.0 - 330.0, H * 0.08,
+           (U ("Arrows / keypad      elevator & ailerons (down = pull)"),
+            U ("Z / X                rudder left / right (nosewheel steering)"),
+            U ("PgUp PgDn  + -       throttle"),
+            U ("Home / End           elevator trim nose up / down"),
+            U ("F / Shift+F          flaps down / up"),
+            U ("G                    landing gear up / down (F-16)"),
+            U ("B                    wheel brakes (hold)"),
+            U ("P                    parking brake"),
+            U ("C                    view: cockpit / chase / orbit"),
+            U ("J L I K U O          orbit camera: around, up/down, zoom"),
+            U ("V                    instrument panel on/off"),
+            U ("W                    show TAF"),
+            U ("Q / E                look left / right (cockpit)"),
+            U ("Del                  speed brake (F-16)"),
+            U ("T                    tune the ILS of the runway ahead"),
+            U (", .                  NAV1 course (OBS) - / +"),
+            U ("N                    moving map: 5 / 15 / 40 nm / off"),
+            U ("S / F12              screenshot  (captures/)"),
+            U ("F9                   start / stop video recording (MP4 with sound)"),
+            U ("M                    mute sound"),
+            U ("[ ]                  time of day -1h / +1h"),
+            U ("1 2 4                simulation rate"),
+            U ("Space                pause"),
+            U ("Alt+letter           menus (date & time, weather, location, joystick ...)"),
+            U ("R  R                 reset to the start (press twice)"),
+            U ("H / Esc              close help        Ctrl+Q  quit")), 15.0);
+      end if;
+   end Draw;
+end HUD;

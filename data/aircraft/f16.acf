@@ -1,0 +1,62 @@
+# General Dynamics F-16C Fighting Falcon (simplified, for fun)
+# Relaxed-stability fly-by-wire fighter: the stick commands g (pitch) and roll rate.
+name            F-16C Fighting Falcon
+shape           f16
+mass            10500                   # kg, about half internal fuel and two AIM-9
+wing_area       27.87
+span            9.96
+chord           3.45
+inertia         12875 75674 85552
+
+cl0             0.10
+cl_alpha        4.0
+cl_q            5.0
+cl_elev         0.10
+cl_flap         0.20                    # flaperons
+alpha_stall     30
+cd0             0.021
+cd_flap         0.03
+k_induced       0.13
+cd_gear         0.018
+cd_speedbrake   0.06
+cy_beta         -1.0
+cy_rudder       -0.10
+croll_beta      -0.05
+croll_p         -0.35
+croll_r         0.05
+croll_aileron   0.055
+cm0             0.0
+cm_alpha        -0.10                   # nearly neutral; the flight computer stabilises it
+cm_q            -6.0
+cm_elev         0.45
+cm_flap         0.0
+cm_stall        -0.15
+cn_beta         0.12
+cn_p            -0.02
+cn_r            -0.35
+cn_aileron      0.0
+cn_rudder       0.045
+
+engine          jet
+jet             6000 76300 127000 3.0   # idle N, military N, afterburner N, spool seconds
+flaps           1 20 10
+retractable_gear 3.0
+mach_effects    yes
+fbw             9.0 -3.0 25 280         # g max, g min, alpha limit deg, roll rate deg/s
+
+gear_height     1.70 0.08
+crash_sink      4.5
+#        x      y      z      spring   damper  mu_lat kind
+contact  3.60   0.0    1.78   260000   22000   0.7    nose
+contact  -0.75  -1.20  1.70   420000   36000   0.9    main
+contact  -0.75  1.20   1.70   420000   36000   0.9    main
+contact  -7.20  0.0    0.05   500000   40000   0.5    tail
+contact  -2.00  -4.98  -0.10  500000   40000   0.5    tip
+contact  -2.00  4.98   -0.10  500000   40000   0.5    tip
+contact  7.60   0.0    0.40   500000   40000   0.5    nose_cone
+
+eye             4.85 0.0 -1.05
+panel           hud
+asi             800 0 0 0 0 0
+chase_distance  32
+air_start       350 0.80

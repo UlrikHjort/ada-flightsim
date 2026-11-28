@@ -1,0 +1,507 @@
+with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
+with Ada.Numerics.Float_Random;
+with Ada.Text_IO;            use Ada.Text_IO;
+with Ada.Strings.Fixed;      use Ada.Strings.Fixed;
+with Ada.Characters.Handling;
+with Geo;
+with Terrain;
+
+package body Aircraft is
+
+   G0    : constant := 9.80665;
+   Kt    : constant := 0.514_444;
+
+   Gen   : Ada.Numerics.Float_Random.Generator;
+   Turb  : Vec3 := Zero3;     --  Gauss-Markov turbulence state (m/s, NED)
+
+   function Gauss return Real is
+      U1 : constant Real := Real'Max (Real (Ada.Numerics.Float_Random.Random (Gen)), 1.0E-9);
+      U2 : constant Real := Real (Ada.Numerics.Float_Random.Random (Gen));
+   begin
+      return Sqrt (-2.0 * Log (U1)) * Cos (2.0 * Pi * U2);
+   end Gauss;
+
+   ------------------------------------------------------------------
+   --  aircraft files:  "key value ..." lines, '#' comments
+   ------------------------------------------------------------------
+   procedure Load_Model (Path : String) is
+      F : File_Type;
+      M : Model;
+      Line_No : Natural := 0;
+   begin
+      Open (F, In_File, Path);
+      while not End_Of_File (F) loop
+         declare
+            L : constant String := Get_Line (F);
+            P : Natural := L'First;
+            function Word return String is
+               B : Natural;
+            begin
+               while P <= L'Last and then L (P) in ' ' | ASCII.HT loop P := P + 1; end loop;
+               B := P;
+               while P <= L'Last and then L (P) not in ' ' | ASCII.HT loop P := P + 1; end loop;
+               return L (B .. P - 1);
+            end Word;
+            function Num return Real is (Real'Value (Word));
+            function Rest return String is (Trim (L (P .. L'Last), Ada.Strings.Both));
+            function Flag return Boolean is (Word in "1" | "yes" | "true");
+         begin
+            Line_No := Line_No + 1;
+            if L'Length > 0 and then Trim (L, Ada.Strings.Both)'Length > 0
+              and then Trim (L, Ada.Strings.Left) (Trim (L, Ada.Strings.Left)'First) /= '#'
+            then
+               declare
+                  K : constant String := Ada.Characters.Handling.To_Lower (Word);
+               begin
+                  if    K = "name" then M.Name := To_Unbounded_String (Rest);
+                  elsif K = "shape" then M.Shape := To_Unbounded_String (Word);
+                  elsif K = "mass" then M.Mass := Num;
+                  elsif K = "wing_area" then M.S_W := Num;
+                  elsif K = "span" then M.B_W := Num;
+                  elsif K = "chord" then M.C_W := Num;
+                  elsif K = "inertia" then M.Ixx := Num; M.Iyy := Num; M.Izz := Num;
+                  elsif K = "cl0" then M.CL0 := Num;
+                  elsif K = "cl_alpha" then M.CL_A := Num;
+                  elsif K = "cl_q" then M.CL_Q := Num;
+                  elsif K = "cl_elev" then M.CL_Elev := Num;
+                  elsif K = "cl_flap" then M.CL_Flap := Num;
+                  elsif K = "alpha_stall" then M.Alpha_Stall := Num;
+                  elsif K = "cd0" then M.CD0 := Num;
+                  elsif K = "cd_flap" then M.CD_Flap := Num;
+                  elsif K = "k_induced" then M.K_Ind := Num;
+                  elsif K = "cd_gear" then M.CD_Gear := Num;
+                  elsif K = "cd_speedbrake" then M.CD_Speedbrake := Num; M.Has_Speedbrake := True;
+                  elsif K = "cy_beta" then M.CY_B := Num;
+                  elsif K = "cy_rudder" then M.CY_Rud := Num;
+                  elsif K = "croll_beta" then M.Cl_B := Num;
+                  elsif K = "croll_p" then M.Cl_P := Num;
+                  elsif K = "croll_r" then M.Cl_R := Num;
+                  elsif K = "croll_aileron" then M.Cl_Ail := Num;
+                  elsif K = "cm0" then M.Cm0 := Num;
+                  elsif K = "cm_alpha" then M.Cm_A := Num;
+                  elsif K = "cm_q" then M.Cm_Q := Num;
+                  elsif K = "cm_elev" then M.Cm_Elev := Num;
+                  elsif K = "cm_flap" then M.Cm_Flap := Num;
+                  elsif K = "cm_stall" then M.Cm_Stall := Num;
+                  elsif K = "cn_beta" then M.Cn_B := Num;
+                  elsif K = "cn_p" then M.Cn_P := Num;
+                  elsif K = "cn_r" then M.Cn_R := Num;
+                  elsif K = "cn_aileron" then M.Cn_Ail := Num;
+                  elsif K = "cn_rudder" then M.Cn_Rud := Num;
+                  elsif K = "engine" then M.Engine := Engine_Kind'Value (Word);
+                  elsif K = "prop" then M.Prop_T0 := Num; M.Prop_Vmax := Num;
+                  elsif K = "jet" then
+                     M.Thrust_Idle := Num; M.Thrust_Mil := Num; M.Thrust_AB := Num; M.Spool_Time := Num;
+                  elsif K = "flaps" then M.Flap_Notches := Natural'Value (Word); M.Flap_Max := Num;
+                     M.Flap_Rate := Num;
+                  elsif K = "retractable_gear" then M.Retract := True; M.Gear_Time := Num;
+                  elsif K = "mach_effects" then M.Mach_Effects := Flag;
+                  elsif K = "fbw" then
+                     M.FBW := True; M.G_Max := Num; M.G_Min := Num; M.Alpha_Limit := Num;
+                     M.Roll_Rate_Max := Num;
+                  elsif K = "gear_height" then M.Gear_Height := Num; M.Sit_Offset := Num;
+                  elsif K = "crash_sink" then M.Crash_Sink := Num;
+                  elsif K = "contact" then
+                     if M.N_Contacts < Max_Contacts then
+                        M.N_Contacts := M.N_Contacts + 1;
+                        declare
+                           Ct : Contact renames M.Contacts (M.N_Contacts);
+                           X : constant Real := Num;
+                           Y : constant Real := Num;
+                           Z : constant Real := Num;
+                        begin
+                           Ct.P := (X, Y, Z);
+                           Ct.K := Num;
+                           Ct.C := Num;
+                           Ct.Mu_Lat := Num;
+                           declare
+                              Kind : constant String := Word;
+                           begin
+                              Ct.Wheel := Kind in "nose" | "main";
+                              Ct.Steer := Kind = "nose";
+                              Ct.Brake := Kind = "main";
+                           end;
+                        end;
+                     end if;
+                  elsif K = "eye" then M.Eye := (Num, Num, Num);
+                  elsif K = "panel" then M.Panel := Panel_Kind'Value (Word);
+                  elsif K = "asi" then
+                     M.Asi_Max := Num; M.White_Lo := Num; M.White_Hi := Num; M.Green_Lo := Num;
+                     M.Green_Hi := Num; M.Yellow_Hi := Num;
+                  elsif K = "chase_distance" then M.Chase_Dist := Num;
+                  elsif K = "air_start" then M.Air_Start_Kt := Num; M.Air_Start_Throttle := Num;
+                  else
+                     Put_Line (Path & ":" & Line_No'Image & ": unknown key " & K);
+                  end if;
+               end;
+            end if;
+         exception
+            when Constraint_Error =>
+               Close (F);
+               raise Constraint_Error with Path & ": bad value on line" & Line_No'Image;
+         end;
+      end loop;
+      Close (F);
+      Current := M;
+      Put_Line ("Aircraft: " & To_String (M.Name));
+   end Load_Model;
+
+   ------------------------------------------------------------------
+   Last_Ground : Real := 0.0;
+
+   procedure Ground (Lat, Lon : Real; H : out Real; Known : out Boolean) is
+   begin
+      Terrain.Height_At (Lat, Lon, H, Known);
+      if Known then
+         Last_Ground := H;
+      else
+         H := Last_Ground;
+      end if;
+   end Ground;
+
+   procedure Reset (S : out State; Lat, Lon, Ground_Elev, Heading_Deg : Real) is
+   begin
+      S := (others => <>);
+      S.Lat := Lat;
+      S.Lon := Lon;
+      Last_Ground := Ground_Elev;
+      S.Alt := Ground_Elev + Current.Gear_Height - Current.Sit_Offset;
+      S.Q := From_Euler (0.0, 0.0, Heading_Deg * Deg);
+      S.Heading := Heading_Deg;
+      S.Ground_Elev := Ground_Elev;
+      Turb := Zero3;
+   end Reset;
+
+   --  ISA atmosphere adjusted to METAR temperature and QNH, with stratosphere
+   procedure Atmosphere (W : Weather.Conditions; Alt : Real; Rho, Sound_Speed : out Real) is
+      T0_K  : constant Real := W.Temp_C + 273.15 + 0.0065 * W.Station_Elev;
+      P0    : constant Real := W.QNH_HPa * 100.0;
+      H_Trop : constant := 11_000.0;
+      T_Trop : constant Real := T0_K - 0.0065 * H_Trop;
+      T, P  : Real;
+   begin
+      if Alt <= H_Trop then
+         T := T0_K - 0.0065 * Real'Max (Alt, -500.0);
+         P := P0 * (T / T0_K) ** 5.2559;
+      else
+         T := T_Trop;
+         P := P0 * (T_Trop / T0_K) ** 5.2559 * Exp (-G0 / (287.05 * T_Trop) * (Alt - H_Trop));
+      end if;
+      Rho := P / (287.05 * T);
+      Sound_Speed := Sqrt (1.4 * 287.05 * T);
+   end Atmosphere;
+
+   function Smooth (E0, E1, X : Real) return Real is
+      T : constant Real := Clamp ((X - E0) / (E1 - E0), 0.0, 1.0);
+   begin
+      return T * T * (3.0 - 2.0 * T);
+   end Smooth;
+
+   procedure Sub_Step (S : in out State; C : Controls; W : Weather.Conditions; Dt : Real) is
+      M     : Model renames Current;
+      R     : constant Mat3 := To_Mat3 (S.Q);     --  body -> NED
+      Rt    : constant Mat3 := Transpose (R);
+      Gnd   : Real;
+      Known : Boolean;
+      Rho, A_Snd : Real;
+      Wind  : Vec3;
+      F_B   : Vec3 := Zero3;     --  body forces
+      M_B   : Vec3 := Zero3;     --  body moments
+      F_N   : Vec3 := (0.0, 0.0, M.Mass * G0);   --  NED forces (gravity)
+      Flap_Frac : constant Real := (if M.Flap_Max > 0.0 then S.Flap_Deg / M.Flap_Max else 0.0);
+      On_Gnd : Boolean := False;
+      Elev, Ail, Rud : Real;
+   begin
+      Ground (S.Lat, S.Lon, Gnd, Known);
+      S.Ground_Elev := Gnd;
+      S.Ground_Known := Known;
+      S.AGL := S.Alt - M.Gear_Height - Gnd;
+      Atmosphere (W, S.Alt, Rho, A_Snd);
+
+      --  turbulence: first-order Gauss-Markov process per axis
+      declare
+         Sigma : constant Real := Weather.Turbulence_Sigma (W, Real'Max (S.AGL, 0.0), S.Alt);
+         Vel   : constant Real := Real'Max (Length (S.V_NED), 20.0);
+         Tau   : constant Real := (if S.AGL < 300.0 then 150.0 else 400.0) / Vel;
+         K     : constant Real := Sigma * Sqrt (2.0 * Dt / Tau);
+         D     : constant Real := Dt / Tau;
+      begin
+         Turb := (Turb.X * (1.0 - D) + K * Gauss, Turb.Y * (1.0 - D) + K * Gauss,
+                  Turb.Z * (1.0 - D) + 0.6 * K * Gauss);
+      end;
+      Wind := Weather.Wind_NED (W, Real'Max (S.AGL, 0.0)) + Turb * Clamp (S.AGL / 20.0, 0.15, 1.0);
+      S.Wind := Wind;
+
+      --  aerodynamics
+      declare
+         V_B   : constant Vec3 := Rt * (S.V_NED - Wind);
+         V     : constant Real := Length (V_B);
+         Va    : constant Real := Real'Max (V, 5.0);
+         Alpha : constant Real := (if V > 0.5 then Atan2 (V_B.Z, V_B.X) else 0.0);
+         Beta  : constant Real := (if V > 0.5 then Arcsin (Clamp (V_B.Y / V, -1.0, 1.0)) else 0.0);
+         Qbar  : constant Real := 0.5 * Rho * V * V;
+         Mach  : constant Real := V / A_Snd;
+         Ph    : constant Real := S.Omega.X * M.B_W / (2.0 * Va);
+         Qh    : constant Real := S.Omega.Y * M.C_W / (2.0 * Va);
+         Rh    : constant Real := S.Omega.Z * M.B_W / (2.0 * Va);
+         A_Stall : constant Real := (M.Alpha_Stall - 2.0 * Flap_Frac) * Deg;
+         Sigma : constant Real := 1.0 / (1.0 + Exp (-(abs Alpha - A_Stall) / 0.025));
+         --  supersonic: lift slope falls, aerodynamic centre moves aft (more pitch stability)
+         Mach_CL : constant Real := (if M.Mach_Effects then 1.0 - 0.35 * Smooth (1.0, 2.0, Mach) else 1.0);
+         Mach_Cm : constant Real := (if M.Mach_Effects then 1.0 + 2.0 * Smooth (0.9, 1.4, Mach) else 1.0);
+         CD_Wave : constant Real :=
+           (if M.Mach_Effects then 0.028 * Smooth (0.85, 1.05, Mach) - 0.006 * Smooth (1.2, 2.0, Mach) else 0.0);
+         CL_Lin : constant Real := (M.CL0 + M.CL_A * Alpha) * Mach_CL + M.CL_Flap * Flap_Frac;
+         CL_Fp  : constant Real := 1.8 * Sin (Alpha) * Cos (Alpha);
+         Ca    : constant Real := Cos (Alpha);
+         Sa    : constant Real := Sin (Alpha);
+         Thrust : Real;
+      begin
+         --  control laws ------------------------------------------------------
+         if M.FBW and then V > 40.0 then
+            declare
+               --  gain scheduling: surface effectiveness grows with dynamic pressure
+               Sched : constant Real := Clamp (20_000.0 / Real'Max (Qbar, 1.0), 0.15, 6.0);
+               Stick : constant Real := Clamp (C.Elevator + C.Trim, -1.0, 1.0);
+               N_Cmd : constant Real :=
+                 (if Stick >= 0.0 then 1.0 + Stick * (M.G_Max - 1.0) else 1.0 + Stick * (1.0 - M.G_Min));
+               Phi   : constant Real := S.Roll * Deg;
+               Theta : constant Real := S.Pitch * Deg;
+               --  g command: feed-forward pitch rate plus load-factor feedback
+               Q_Cmd0 : constant Real := (N_Cmd - Cos (Phi) * Cos (Theta)) * G0 / Real'Max (V, 60.0)
+                 + 0.04 * (N_Cmd - S.G_Load);
+               --  angle-of-attack limiter
+               Q_Lim : constant Real := 2.0 * (M.Alpha_Limit * Deg - Alpha);
+               --  gear down (takeoff/landing mode): gentle pitch-rate command
+               Q_Max : constant Real := (if S.Gear_Pos > 0.5 then 0.15 else 0.6);
+               Q_Cmd : constant Real := Clamp (Real'Min (Q_Cmd0, Q_Lim), -Q_Max, Q_Max);
+               Err_Q : constant Real := Q_Cmd - S.Omega.Y;
+               P_Cmd : constant Real := C.Aileron * M.Roll_Rate_Max * Deg
+                 * Clamp (Qbar / 8_000.0, 0.25, 1.0);
+            begin
+               if S.On_Ground then
+                  --  on the wheels the integrator must not wind up against the ground
+                  S.Fbw_Int := Clamp (S.Fbw_Int + 1.5 * Err_Q * Sched * Dt, -0.15, 0.15);
+               else
+                  S.Fbw_Int := Clamp (S.Fbw_Int + 1.5 * Err_Q * Sched * Dt, -1.0, 1.0);
+               end if;
+               Elev := Clamp (0.6 * Err_Q * Sched + S.Fbw_Int, -1.0, 1.0);
+               Ail := Clamp (0.35 * (P_Cmd - S.Omega.X) * Sched, -1.0, 1.0);
+               --  yaw damper and sideslip suppression, pedals still active
+               Rud := (if S.On_Ground then C.Rudder
+                       else Clamp (0.6 * C.Rudder + (-0.6 * S.Omega.Z + 2.0 * Beta + 0.2 * S.Omega.X * Sa) * Sched,
+                                   -1.0, 1.0));
+            end;
+         else
+            Elev := Clamp (C.Elevator + C.Trim, -1.0, 1.0);
+            Ail := C.Aileron;
+            Rud := C.Rudder;
+            if M.FBW then
+               S.Fbw_Int := Clamp (C.Trim, -1.0, 1.0);
+            end if;
+         end if;
+         S.Elev_Out := Elev;
+         S.Ail_Out := Ail;
+         S.Rud_Out := Rud;
+
+         --  engine ------------------------------------------------------------
+         case M.Engine is
+            when Piston =>
+               declare
+                  Thr_Eff : constant Real := 0.03 + 0.97 * Clamp (C.Throttle, 0.0, 1.0);
+               begin
+                  Thrust := Thr_Eff * M.Prop_T0 * Real'Max (1.0 - V_B.X / M.Prop_Vmax, 0.0) * (Rho / 1.225);
+                  S.RPM := 650.0 + 1900.0 * Clamp (C.Throttle, 0.0, 1.0) + 8.0 * V;
+                  S.N1 := S.RPM / 2700.0;
+               end;
+            when Jet =>
+               declare
+                  Target : constant Real := Clamp (C.Throttle / 0.95, 0.0, 1.0);
+                  Dens   : constant Real := (Rho / 1.225) ** 0.8;
+                  AB_On  : constant Boolean := C.Throttle > 0.955 and then S.N1 > 0.97;
+               begin
+                  S.N1 := S.N1 + (Target - S.N1) * Clamp (Dt / M.Spool_Time, 0.0, 1.0);
+                  Thrust := (M.Thrust_Idle + (M.Thrust_Mil - M.Thrust_Idle) * S.N1 ** 2) * Dens
+                    * (1.0 + 0.15 * Mach);
+                  if AB_On then
+                     Thrust := Thrust + (M.Thrust_AB - M.Thrust_Mil) * Dens * (1.0 + 0.7 * Mach)
+                       * Clamp ((C.Throttle - 0.955) / 0.045, 0.3, 1.0);
+                  end if;
+                  S.Afterburner := AB_On;
+                  S.RPM := 60.0 + 40.0 * S.N1;     --  shown as % N1
+               end;
+         end case;
+         S.Thrust := Thrust;
+
+         declare
+            CL : constant Real := (1.0 - Sigma) * CL_Lin + Sigma * CL_Fp + M.CL_Q * Qh + M.CL_Elev * Elev;
+            CD : constant Real := M.CD0 + CD_Wave + M.CD_Flap * Flap_Frac + M.CD_Gear * S.Gear_Pos
+              + M.CD_Speedbrake * S.Speedbrake_Pos
+              + M.K_Ind * CL_Lin * CL_Lin * (1.0 - Sigma) + Sigma * 1.5 * Sa ** 2 + 0.17 * Beta * Beta;
+            CY : constant Real := M.CY_B * Beta + M.CY_Rud * Rud;
+            C_Roll : constant Real := M.Cl_B * Beta + M.Cl_P * (1.0 - 0.6 * Sigma) * Ph + M.Cl_R * Rh
+              + M.Cl_Ail * Ail * (1.0 - 0.5 * Sigma);
+            C_Pitch : constant Real := M.Cm0 + M.Cm_A * Alpha * Mach_Cm + M.Cm_Q * Qh + M.Cm_Elev * Elev
+              + M.Cm_Flap * Flap_Frac + M.Cm_Stall * Sigma;
+            C_Yaw : constant Real := M.Cn_B * Beta + M.Cn_P * Ph + M.Cn_R * Rh + M.Cn_Ail * Ail + M.Cn_Rud * Rud;
+            --  propwash keeps the rudder/elevator alive at low speed (propeller aircraft)
+            Wash : constant Real :=
+              (if M.Engine = Piston
+               then 0.5 * Rho * 15.0 * 15.0 * (0.03 + 0.97 * Clamp (C.Throttle, 0.0, 1.0))
+                    * (1.0 - Clamp (V / 30.0, 0.0, 1.0))
+               else 0.0);
+         begin
+            F_B := (Qbar * M.S_W * (-CD * Ca + CL * Sa) + Thrust,
+                    Qbar * M.S_W * CY,
+                    Qbar * M.S_W * (-CD * Sa - CL * Ca));
+            M_B := (Qbar * M.S_W * M.B_W * C_Roll,
+                    Qbar * M.S_W * M.C_W * C_Pitch + Wash * M.S_W * M.C_W * M.Cm_Elev * Elev * 0.5,
+                    Qbar * M.S_W * M.B_W * C_Yaw + Wash * M.S_W * M.B_W * M.Cn_Rud * Rud);
+         end;
+         S.TAS := V;
+         S.Mach := Mach;
+         S.IAS_Kt := V * Sqrt (Rho / 1.225) / Kt;
+         S.Alpha := Alpha / Deg;
+         S.Beta := Beta / Deg;
+         S.Stall_Warn := Alpha > A_Stall - 3.0 * Deg and then V > 3.0;
+      end;
+
+      --  ground contacts
+      if S.AGL < 15.0 then
+         for I in 1 .. M.N_Contacts loop
+            declare
+               K     : Contact renames M.Contacts (I);
+               Gear_Ok : constant Boolean := not K.Wheel or else S.Gear_Pos > 0.95;
+               --  retracted wheels: the belly takes the load near the CG
+               P_B   : constant Vec3 :=
+                 (if Gear_Ok then K.P else (K.P.X * 0.8, K.P.Y * 0.3, M.Gear_Height * 0.45));
+               P_N   : constant Vec3 := R * P_B;
+               Pt_Alt : constant Real := S.Alt - P_N.Z;
+               Pen   : constant Real := Gnd - Pt_Alt;
+               Wheel : constant Boolean := K.Wheel and then Gear_Ok;
+            begin
+               if Pen > 0.0 then
+                  declare
+                     V_P   : constant Vec3 := S.V_NED + R * Cross (S.Omega, P_B);
+                     N     : constant Real := Real'Max (K.K * Pen + K.C * V_P.Z, 0.0);
+                     Fwd_B : constant Vec3 := R * (1.0, 0.0, 0.0);
+                     Steer : constant Real :=
+                       (if K.Steer and Wheel then C.Rudder * 12.0 * Deg * Clamp (1.0 - S.TAS / 40.0, 0.2, 1.0)
+                        else 0.0);
+                     Hdg   : constant Real := Atan2 (Fwd_B.Y, Fwd_B.X) + Steer;
+                     Fw    : constant Vec3 := (Cos (Hdg), Sin (Hdg), 0.0);
+                     Sd    : constant Vec3 := (-Sin (Hdg), Cos (Hdg), 0.0);
+                     V_Lon : constant Real := Dot (V_P, Fw);
+                     V_Lat : constant Real := Dot (V_P, Sd);
+                     Brk   : constant Real :=
+                       (if K.Brake and Wheel then Real'Max (C.Brake, (if C.Parking_Brake then 1.0 else 0.0))
+                        else 0.0);
+                     Mu_L  : constant Real := (if Wheel then 0.02 + 0.65 * Brk else 0.45);
+                     F_Lon : constant Real := -N * Mu_L * Tanh (V_Lon / 0.15);
+                     F_Lat : constant Real := -N * (if Wheel then K.Mu_Lat else 0.45) * Tanh (V_Lat / 0.15);
+                     F     : constant Vec3 := F_Lon * Fw + F_Lat * Sd + (0.0, 0.0, -N);
+                  begin
+                     F_N := F_N + F;
+                     M_B := M_B + Cross (P_B, Rt * F);
+                     if Wheel then
+                        On_Gnd := True;
+                        if V_P.Z > M.Crash_Sink then
+                           S.Crashed := True;     --  hard landing, gear collapse
+                        end if;
+                     elsif K.Wheel then
+                        --  gear-up landing: survivable belly slide when gentle
+                        On_Gnd := True;
+                        if V_P.Z > 2.0 then
+                           S.Crashed := True;
+                        end if;
+                     elsif Length (V_P) > 8.0 or else V_P.Z > 2.5 then
+                        S.Crashed := True;        --  wing / tail / prop strike
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+      end if;
+      S.On_Ground := On_Gnd;
+
+      --  integrate translational motion (NED, flat-earth locally)
+      declare
+         Acc : constant Vec3 := (F_N + R * F_B) / M.Mass;
+         R_M, R_N : Real;
+      begin
+         S.G_Load := -Vec3'(Rt * (Acc - (0.0, 0.0, G0))).Z / G0;
+         S.V_NED := S.V_NED + Acc * Dt;
+         Geo.Radii (S.Lat, R_M, R_N);
+         S.Lat := S.Lat + S.V_NED.X / (R_M + S.Alt) * Dt / Deg;
+         S.Lon := S.Lon + S.V_NED.Y / ((R_N + S.Alt) * Cos (S.Lat * Deg)) * Dt / Deg;
+         S.Alt := S.Alt - S.V_NED.Z * Dt;
+         if S.Lon > 180.0 then
+            S.Lon := S.Lon - 360.0;
+         elsif S.Lon < -180.0 then
+            S.Lon := S.Lon + 360.0;
+         end if;
+         S.Lat := Clamp (S.Lat, -89.9, 89.9);
+
+         --  rotational motion (Euler's equations, diagonal inertia)
+         declare
+            P : Real renames S.Omega.X;
+            Q : Real renames S.Omega.Y;
+            Rr : Real renames S.Omega.Z;
+            Pd : constant Real := (M_B.X - (M.Izz - M.Iyy) * Q * Rr) / M.Ixx;
+            Qd : constant Real := (M_B.Y - (M.Ixx - M.Izz) * Rr * P) / M.Iyy;
+            Rd : constant Real := (M_B.Z - (M.Iyy - M.Ixx) * P * Q) / M.Izz;
+            --  transport rate: the local NED frame turns as we move over the Earth
+            Tr : constant Vec3 := (S.V_NED.Y / (R_N + S.Alt), -S.V_NED.X / (R_M + S.Alt),
+                                   -S.V_NED.Y * Tan (S.Lat * Deg) / (R_N + S.Alt));
+         begin
+            S.Omega := S.Omega + (Pd, Qd, Rd) * Dt;
+            S.Q := Integrate (S.Q, S.Omega - Rt * Tr, Dt);
+         end;
+      end;
+   end Sub_Step;
+
+   procedure Step (S : in out State; C : Controls; W : Weather.Conditions; Dt : Real) is
+      M  : Model renames Current;
+      H  : constant Real := 1.0 / 800.0;
+      N  : constant Positive := Positive'Max (1, Integer (Real'Min (Dt, 0.1) / H));
+      Hs : constant Real := Real'Min (Dt, 0.1) / Real (N);
+      Target_Flap : constant Real :=
+        (if M.Flap_Notches = 0 then 0.0
+         else Real (Natural'Min (C.Flaps, M.Flap_Notches)) * M.Flap_Max / Real (M.Flap_Notches));
+      Target_Gear : constant Real := (if not M.Retract or else C.Gear_Down then 1.0 else 0.0);
+   begin
+      if S.Crashed then
+         S.V_NED := Zero3;
+         S.Omega := Zero3;
+         return;
+      end if;
+      for I in 1 .. N loop
+         S.Flap_Deg := S.Flap_Deg + Clamp (Target_Flap - S.Flap_Deg, -M.Flap_Rate * Hs, M.Flap_Rate * Hs);
+         --  the gear cannot retract while the weight is on the wheels
+         if not (S.On_Ground and Target_Gear < S.Gear_Pos) then
+            S.Gear_Pos := S.Gear_Pos + Clamp (Target_Gear - S.Gear_Pos, -Hs / M.Gear_Time, Hs / M.Gear_Time);
+         end if;
+         S.Speedbrake_Pos := S.Speedbrake_Pos
+           + Clamp ((if C.Speedbrake and M.Has_Speedbrake then 1.0 else 0.0) - S.Speedbrake_Pos, -Hs, Hs);
+         Sub_Step (S, C, W, Hs);
+         S.Time := S.Time + Hs;
+         exit when S.Crashed;
+      end loop;
+      declare
+         Roll, Pitch, Yaw : Real;
+      begin
+         To_Euler (S.Q, Roll, Pitch, Yaw);
+         S.Roll := Roll / Deg;
+         S.Pitch := Pitch / Deg;
+         S.Heading := Yaw / Deg;
+         if S.Heading < 0.0 then
+            S.Heading := S.Heading + 360.0;
+         end if;
+      end;
+      S.GS_Kt := Sqrt (S.V_NED.X ** 2 + S.V_NED.Y ** 2) / Kt;
+      S.VS_Fpm := -S.V_NED.Z / 0.3048 * 60.0;
+   end Step;
+
+begin
+   Ada.Numerics.Float_Random.Reset (Gen, 4711);
+end Aircraft;

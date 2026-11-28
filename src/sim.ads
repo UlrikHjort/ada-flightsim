@@ -1,0 +1,81 @@
+--  Simulator core: owns aircraft state, controls, camera and frame rendering.
+with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
+with Gdk.Types;
+with Math3D;   use Math3D;
+with Aircraft;
+with Weather;
+
+package Sim is
+
+   type View_Kind is (Cockpit, Chase, Orbit);
+
+   type Config is record
+      Airport    : Unbounded_String := To_Unbounded_String ("EKCH");
+      Runway     : Unbounded_String;           --  "" = best into wind
+      Metar      : Unbounded_String;           --  fixed METAR (offline / testing)
+      Station    : Unbounded_String;           --  force weather station
+      Time_Offset_H : Real := 0.0;             --  shift sun time
+      Air_Ft     : Real := 0.0;                --  > 0: start airborne this high above the runway
+      Start_View : View_Kind := Cockpit;
+      No_Sound   : Boolean := False;
+      No_OSM     : Boolean := False;
+      Tune_ILS   : Boolean := False;            --  tune NAV1 to the ILS ahead at start
+      Map_NM     : Real := 0.0;            --  disable worldwide OSM vector-tile scenery
+      Aircraft_Id : Unbounded_String := To_Unbounded_String ("c172");   --  data/aircraft/<id>.acf
+      Use_Pos    : Boolean := False;               --  start at Pos_* instead of a runway
+      Pos_Lat, Pos_Lon, Pos_Hdg : Real := 0.0;
+      Cache_Dir  : Unbounded_String := To_Unbounded_String ("cache");
+      Data_Dir   : Unbounded_String := To_Unbounded_String ("data");
+   end record;
+
+   procedure Init (C : Config);       --  before the window exists
+   procedure Init_GL;
+   procedure Resize (Width, Height : Integer);
+   procedure Tick (Frame_Time_Us : Long_Long_Integer);
+   procedure Render;
+   procedure Key (Keyval : Gdk.Types.Gdk_Key_Type; Pressed : Boolean);
+   procedure Shutdown;
+
+   --  State read by the HUD
+   Plane      : Aircraft.State;
+   Ctl        : Aircraft.Controls;
+   Wx         : Weather.Conditions;
+   View       : View_Kind := Cockpit;
+   Paused     : Boolean := False;
+   Dialogs_Open : Natural := 0;      --  simulation is frozen while a dialog is open
+   Loading    : Boolean := True;
+   Show_Help  : Boolean := False;
+   Show_Taf   : Boolean := False;
+   Show_Panel : Boolean := True;
+   FPS        : Real := 0.0;
+   Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)
+
+   --  Simulation date/time, seconds since 2000-01-01 12:00 UTC
+   function Clock_J2000 return Real;
+   procedure Set_Clock (J2000 : Real);   --  fixed date/time (then advances with Clock_Rate)
+   procedure Use_Real_Clock;             --  follow the computer clock again
+   function Real_Clock return Boolean;
+   procedure Shift_Clock (Seconds : Real);
+
+   --  Move to another airport; "" on success, else an error message
+   function Relocate (Airport, Runway : String; Air_Ft : Real) return String;
+   procedure Reset_Aircraft;
+   procedure Toggle_Gear;
+
+   --  Switch aircraft type (data/aircraft/<Id>.acf); "" on success, else an error
+   function Set_Aircraft (Id : String) return String;
+   function Aircraft_Id return String;
+   function Data_Dir return String;
+   Start_Info : Unbounded_String;
+   Sim_Rate   : Real := 1.0;
+   Fov_Deg    : Real := 60.0;
+   Map_Range_NM : Real := 0.0;         --  moving map range, 0 = off
+
+   --  short on-screen message (a few seconds)
+   procedure Flash (Text : String);
+   function Message return String;          --  vertical field of view of the current view
+   --  profiling: ms spent last frame in Terrain / Vector_Tiles / Scenery updates
+   type Update_Times is array (1 .. 3) of Float;
+   Update_Ms : Update_Times := (others => 0.0);
+
+end Sim;

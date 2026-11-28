@@ -1,0 +1,7 @@
+# build output
+obj/
+bin/
+# downloaded data (re-created automatically on first run)
+cache/
+# screenshots and videos
+captures/

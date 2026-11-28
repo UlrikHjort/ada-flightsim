@@ -1,0 +1,57 @@
+# Cessna 172 Skyhawk class single-engine trainer
+# Units: SI (kg, m, N, s), angles in degrees unless noted; coefficients per radian.
+name            Cessna 172 Skyhawk
+shape           c172
+mass            1050
+wing_area       16.2
+span            11.0
+chord           1.49
+inertia         1285 1825 2667          # Ixx Iyy Izz kg m^2
+
+cl0             0.25
+cl_alpha        4.9
+cl_q            3.9
+cl_elev         -0.15                   # per unit stick
+cl_flap         0.65                    # at full flaps
+alpha_stall     16
+cd0             0.029
+cd_flap         0.055
+k_induced       0.054
+cy_beta         -0.31
+cy_rudder       -0.06
+croll_beta      -0.089
+croll_p         -0.47
+croll_r         0.096
+croll_aileron   0.065
+cm0             0.04
+cm_alpha        -0.89
+cm_q            -16.0
+cm_elev         0.30
+cm_flap         -0.04
+cm_stall        -0.12
+cn_beta         0.065
+cn_p            -0.03
+cn_r            -0.099
+cn_aileron      -0.012                  # adverse yaw
+cn_rudder       0.028
+
+engine          piston
+prop            2600 110                # static thrust N, zero-thrust speed m/s
+flaps           3 30 3                  # notches, max deg, deg/s
+
+gear_height     1.15 0.09               # CG above ground on wheels, oleo sit
+crash_sink      4.0
+#        x      y      z      spring   damper  mu_lat kind
+contact  1.05   0.0    1.20   40000    4000    0.7    nose
+contact  -0.55  -1.25  1.15   45000    5000    0.9    main
+contact  -0.55  1.25   1.15   45000    5000    0.9    main
+contact  -4.6   0.0    0.35   60000    6000    0.5    tail
+contact  -0.3   -5.5   -0.3   60000    6000    0.5    tip
+contact  -0.3   5.5    -0.3   60000    6000    0.5    tip
+contact  1.9    0.0    0.5    80000    8000    0.5    prop
+
+eye             0.45 -0.28 -0.82
+panel           six_pack
+asi             200 40 85 48 129 163    # scale max, white arc, green arc, yellow to (kt)
+chase_distance  20
+air_start       95 0.62                 # kt, throttle

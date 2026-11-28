@@ -1,0 +1,249 @@
+# Ada Flight Simulator
+
+A flight simulator written in Ada with GtkAda and OpenGL, built on real-world
+open data, anywhere on Earth:
+
+* satellite imagery on worldwide terrain
+* 3-D OpenStreetMap cities, forests, water and airports, streamed as you fly
+* every airport and runway from OurAirports
+* VOR/NDB navaids
+* live METAR/TAF weather
+* city lights at night
+
+Two aircraft are included: a Cessna 172 and an F-16. Aircraft are data files.
+The Øresund Bridge has a hand-tuned model. In Advent its pylon tops light up like
+advent candles, one more each Sunday, all four until 1 January. They burn from 15:00 to
+08:00 (follows the simulated date and time: Environment → Date and time).
+
+## Building and running
+
+Requires GNAT, gprbuild, GtkAda (GTK3), libcurl, X11/GLX, PulseAudio and an OpenGL 3.3 GPU
+(on Ubuntu: `gnat gprbuild libgtkada20-dev libcurl4-openssl-dev libgl-dev libx11-dev libpulse-dev`).
+Video recording needs `ffmpeg`. Python 3 fetches the Øresund Bridge data on first run.
+
+```sh
+gprbuild -P flightsim.gpr
+./bin/flightsim                                     # EKCH, runway into the live wind
+./bin/flightsim --aircraft f16                      # same, in the F-16
+./bin/flightsim --air 1500 --ils --map 15           # on an ILS approach, moving map open
+./bin/flightsim --pos 55.592,12.775,110 --air 700   # near the Øresund Bridge
+./bin/flightsim --airport KSFO --aircraft f16       # anywhere in the world
+```
+
+Options:
+
+| Option | Meaning |
+| --- | --- |
+| `--airport ICAO`, `--runway 04L` | start airport and runway (default: the runway most into the wind) |
+| `--aircraft c172\|f16` | file in `data/aircraft/` |
+| `--air FEET` | start airborne before the runway |
+| `--pos LAT,LON[,HDG]` | start anywhere |
+| `--view cockpit\|chase\|orbit` | starting view |
+| `--ils` | tune the ILS ahead |
+| `--map NM` | open the moving map with this range |
+| `--metar "RAW"` | fixed weather |
+| `--station ICAO` | force a weather station |
+| `--time-offset HOURS` | shift the clock |
+| `--joystick NAME` | joystick name substring (default `WingMan`) |
+| `--invert-throttle` | reverse the throttle lever |
+| `--no-sound`, `--no-osm` | turn off sound or OSM scenery |
+| `--size WxH`, `--msaa N` | window size, antialiasing samples (0 = off) |
+
+`FLIGHTSIM_PROFILE=1` prints frame timing and every frame slower than 25 ms, with the time spent loading terrain, OSM and runways.
+
+The repository contains no map data. Everything is downloaded on demand into
+`cache/`: terrain, imagery and OSM tiles for the area you fly over, the
+OurAirports database, and (in the background, on first start) the Øresund
+Bridge from OpenStreetMap. The next visit loads in seconds.
+
+### Menus
+
+* **Simulation**: location / airport, reset, pause, quit.
+* **Aircraft**: choose an aircraft; gear and speed brake.
+* **Environment**: date and time, weather.
+  * Date and time: calendar, UTC or local time, sunrise/noon/sunset/night for
+    your position, and how fast time passes.
+  * Weather: live from the nearest station or a chosen station, or a custom
+    METAR, with example METARs.
+* **View**, **Capture**, **Sound**, **Help**.
+* **Navigation**: radios (NAV1 VOR/ILS with OBS, ADF), tune the ILS ahead,
+  moving map.
+* **Controls**: joystick calibration. It shows live axis bars, records each
+  axis's range and centre, and lets you reverse an axis and set dead zone and
+  expo. The result is saved per device in `~/.config/ada-flightsim/`.
+
+The simulation pauses while a dialog is open. Alt+letter opens the menus.
+
+### Joystick
+
+The Linux joystick API (`/dev/input/js*`) is read directly. The simulator
+picks the device whose name contains `WingMan` (change with `--joystick`). It
+ignores devices with "Android" in the name and reconnects when a stick is
+plugged in. Axes are mapped by type, so other sticks work too. Keyboard and
+joystick inputs add together. For the throttle, the input that moved last wins.
+
+| WingMan input | Action |
+| --- | --- |
+| stick | ailerons and elevator (F-16: roll rate and g command) |
+| twist | rudder and nosewheel steering |
+| throttle lever | throttle (F-16: the last 5 % lights the afterburner) |
+| trigger (1) | wheel brakes (also releases the parking brake) |
+| button 2 | cycle view |
+| buttons 3 / 4 | flaps up / down |
+| buttons 5 / 6 | trim nose down / up |
+| button 7 | screenshot |
+| hat | look around in the cockpit, orbit in orbit view |
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| Arrows / keypad | elevator and ailerons (Down = pull) |
+| Z / X | rudder and nosewheel steering |
+| PgUp/PgDn, + / - | throttle |
+| Home / End | elevator trim |
+| F / Shift+F | flaps down / up |
+| G (or Ins) | landing gear up / down (F-16) |
+| Del | speed brake (F-16) |
+| B (hold), P | wheel brakes, parking brake |
+| C | view: cockpit, chase, orbit (J L I K U O moves the orbit camera) |
+| Q / E | look left / right (cockpit) |
+| T | tune the ILS of the runway ahead |
+| , / . | NAV1 course (OBS) |
+| N | moving map: 5 / 15 / 40 nm / off |
+| V, W, H | instrument panel, TAF, help |
+| S or F12 | screenshot (PNG in `captures/`) |
+| F9 | start / stop video recording (MP4 with sound) |
+| M | mute |
+| [ ] | time of day -1 h / +1 h |
+| 1 2 4 | simulation rate |
+| Space | pause |
+| R, R | reset to the start (press R twice within 3 s) |
+| Esc, Ctrl+Q | close help, quit |
+
+## The aircraft
+
+**Cessna 172.** A six-pack panel plus a NAV1 CDI (with glide slope and DME), a
+tachometer and an ADF needle on the heading indicator.
+
+**F-16C.** Relaxed-stability fly-by-wire:
+* The stick commands load factor (up to 9 g / -3 g) and roll rate (280°/s).
+* There is an angle-of-attack limiter at 25° and a yaw damper.
+* With the gear down it uses gentle takeoff and landing gains.
+
+It has a turbofan with spool-up and afterburner, Mach drag rise and reduced
+supersonic lift, retractable gear and a speed brake. Gear-up landings are
+survivable when gentle. The HUD shows:
+* flight path marker, pitch ladder
+* airspeed and altitude tapes, heading
+* Mach, g, peak g, AoA
+* ILS bars and DME
+* AB, gear and speed-brake status
+
+Aircraft are plain text files in `data/aircraft/`: mass, aerodynamic
+derivatives, engine, gear contact points, control laws and instruments.
+Copy one to make a new aircraft.
+
+## Data sources
+
+| What | Source | Licence |
+| --- | --- | --- |
+| Elevation | AWS Terrain Tiles (Terrarium, Mapzen/Tilezen) | open (various, see AWS registry) |
+| Ground imagery | EOX Sentinel-2 cloudless 2020 | CC BY-NC-SA 4.0, © EOX IT Services, contains modified Copernicus Sentinel data |
+| Night lights | NASA GIBS VIIRS Black Marble | NASA, public |
+| Buildings, forests, water, airports, roads | OpenStreetMap vector tiles by OpenFreeMap (OpenMapTiles schema) | ODbL, © OpenStreetMap contributors |
+| Øresund Bridge | OpenStreetMap via Overpass (`tools/fetch_osm.py`, run automatically) | ODbL, © OpenStreetMap contributors |
+| Airports, runways, navaids | OurAirports | public domain |
+| Weather | NOAA Aviation Weather Center METAR/TAF | US government, public |
+
+The imagery licence does not allow commercial use, so neither does running the
+simulator with it. Please respect the fair-use rules of the free tile services
+(OpenFreeMap, Overpass, EOX, AWS, NASA GIBS).
+
+There is no free worldwide ILS database. The simulator therefore generates an
+ILS for long, lit, paved runways at medium and large airports. These are
+marked "(synthetic)" and their frequencies are invented.
+
+## Architecture
+
+```
+src/
+  flightsim.adb   main: GTK window, menus, input, frame tick, command line
+  menus.*         menu bar and dialogs (location, time, weather, radios, joystick calibration)
+  sim.*           simulator core: aircraft, controls, clock, cameras, render passes, lightning
+  aircraft.*      data-driven 6-DOF flight model, FBW control laws, engines, gear, turbulence
+  weather.*       METAR parser, live METAR/TAF (background task), multi-station blending,
+                  turbulence intensity
+  terrain.*       global quadtree of Web-Mercator tiles (zoom 7-14) with LOD; worker tasks
+                  download and build meshes; night-light textures; ground height queries
+  vector_tiles.*  OSM vector tiles around the aircraft: buildings, trees (instanced), water,
+                  taxiways/aprons, street lights; built by worker tasks
+  mvt.*           Mapbox Vector Tile (protobuf) decoder
+  nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
+  scenery.*       runways (procedural markings and lights), Øresund Bridge, shared shaders
+  sky.*           solar position, lighting, sky dome, METAR cloud layers
+  precip.*        rain and snow particles
+  plane_model.*   procedural 3-D aircraft (Cessna, F-16) with moving surfaces, afterburner
+  hud.*           six-pack + CDI panel, F-16 HUD, moving map, text overlays (Cairo)
+  hud_layer.*     composites the Cairo overlay into the GL frame
+  airports.*      OurAirports database (airports, runways, navaids)
+  geo.*, math3d.* geodesy (WGS84, ECEF, ENU, tiles) and vector maths
+  meshes.*, shaders.*, triangulate.* (ear clipping with holes), render_ctx.*, gl.ads
+  native_gl.*, glx_shim.c   native X11/GLX output
+  joystick.*, joy_shim.c    Linux joystick input and calibration
+  sound.*, snd_shim.c       synthesised sound: piston and jet engines, wind, rain, thunder, horn
+  capture.*, cap_shim.c     PNG screenshots, MP4 recording through ffmpeg
+  net.*, net_shim.c, image_io.*, gtk_extras.*
+data/aircraft/   aircraft definitions (c172.acf, f16.acf)
+tools/fetch_osm.py   builds cache/scenery/<region>.osf from Overpass (--bridges-only on
+                     first run; without it also buildings and airport ways for --no-osm)
+tests/               headless tests: flight models, METAR, vector tiles, navigation, elevation, clouds, advent dates
+```
+
+Design choices made with the whole world in mind:
+
+* **Geodesy.** The aircraft state is geodetic with a local NED frame
+  (transport-rate corrected). Rendering uses a floating origin: each frame is
+  drawn in an East-North-Up frame centred on the camera.
+* **Tiles everywhere.** Terrain, imagery, night lights and OSM all use z/x/y
+  tiles, built by Ada worker tasks and uploaded on the main thread.
+* **One ground.** Buildings, trees and water are placed using the same
+  triangle interpolation as the rendered terrain mesh. That mesh is flattened
+  at airports, so wheels, runways and taxiways agree.
+* **Two depth passes.** Far (0.8-400 km) and near (0.35-800 m) passes keep a
+  24-bit depth buffer precise.
+* **Native GLX.** GTK3's `GtkGLArea` reads every frame back to the CPU (30-40
+  fps here). The simulator therefore renders into its own X child window: 60
+  fps with vsync and 4x MSAA. Wayland runs through XWayland.
+
+## Tests
+
+```sh
+gprbuild -P tests/tests.gpr
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test
+```
+
+`mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.
+
+## Roadmap ideas
+
+- [x] Joystick input and calibration, cockpit look-around
+- [x] Sound, screenshots and video recording
+- [x] Menus: date and time, weather, location, radios
+- [x] Worldwide OSM scenery (buildings, forests, water, airports, street lights)
+- [x] Night city lights, lit windows
+- [x] Terrain to zoom 14 with detail texture
+- [x] Navigation: VOR/NDB/ILS, CDI, ADF, moving map
+- [x] Weather: station blending, rain/snow, turbulence, lightning and thunder
+- [x] Data-driven aircraft; F-16 with fly-by-wire and HUD
+- [ ] Roads and rail as geometry, bridges from OSM everywhere, PAPI / approach lighting systems
+- [ ] Volumetric clouds, wind shear, icing
+- [ ] Autopilot, flight plans, ATIS from METAR
+- [ ] Force feedback, rudder pedals, mouse look, stereo sound
+- [ ] More aircraft (airliner, helicopter), multiplayer
+
+## Licence
+
+The source code is released under the [MIT licence](LICENSE).
+Map, terrain, imagery, airport and weather data are not part of the repository;
+they are downloaded at runtime and stay under their own licences (see Data sources).

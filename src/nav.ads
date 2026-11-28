@@ -1,0 +1,57 @@
+--  Radio navigation: VOR / NDB from OurAirports, and ILS for runways.
+--  OurAirports has no ILS data, so an ILS is generated for long, lighted,
+--  paved runways at medium and large airports: localizer beyond the far end
+--  of the runway, 3 degree glide slope abeam the touchdown zone.  These are
+--  marked "(synthetic)" and their frequencies are made up.
+with Ada.Containers.Vectors;
+with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
+with Math3D;  use Math3D;
+with Aircraft;
+
+package Nav is
+
+   type Station_Kind is (None, VOR, NDB, ILS);
+
+   type Station is record
+      Kind     : Station_Kind := None;
+      Ident, Name : Unbounded_String;
+      Freq     : Real := 0.0;          --  MHz (VOR/ILS) or kHz (NDB)
+      Lat, Lon, Elev : Real := 0.0;    --  VOR/NDB antenna, ILS: localizer antenna
+      Has_DME  : Boolean := False;
+      Course   : Real := 0.0;          --  ILS front course, deg true
+      GS_Lat, GS_Lon, GS_Elev : Real := 0.0;
+      Thr_Lat, Thr_Lon : Real := 0.0;  --  ILS threshold
+      Range_NM : Real := 100.0;
+   end record;
+   package Station_Vectors is new Ada.Containers.Vectors (Positive, Station);
+
+   --  Stations near a point, nearest first
+   function Nearby (Lat, Lon : Real; Kind : Station_Kind; Max_NM : Real := 150.0;
+                    Limit : Positive := 40) return Station_Vectors.Vector;
+
+   --  Radios
+   NAV1 : Station;
+   ADF  : Station;
+   OBS  : Real := 0.0;                 --  deg true (our compass is true)
+
+   --  Tune NAV1 to the ILS of the runway end most aligned with the heading
+   --  within 50 km; returns False when there is none.
+   function Tune_ILS_Ahead (S : Aircraft.State) return Boolean;
+   procedure Tune (St : Station);      --  NAV1 (VOR/ILS) or ADF (NDB)
+
+   type Indication is record
+      Valid     : Boolean := False;    --  station received
+      Needle    : Real := 0.0;         --  -1 .. 1, positive = fly right
+      To_From   : Integer := 0;        --  1 TO, -1 FROM, 0 off
+      GS_Valid  : Boolean := False;
+      GS_Needle : Real := 0.0;         --  -1 .. 1, positive = fly up
+      DME_Valid : Boolean := False;
+      DME_NM    : Real := 0.0;
+      Bearing   : Real := 0.0;         --  deg true from aircraft to station
+   end record;
+
+   function NAV1_Indication (S : Aircraft.State) return Indication;
+   function ADF_Indication (S : Aircraft.State) return Indication;
+
+   function Label (St : Station) return String;   --  "VOR KAS 112.50 Kastrup"
+end Nav;

@@ -1,0 +1,24 @@
+with "gtkada";
+
+project Flightsim is
+   for Languages use ("Ada", "C");
+   for Source_Dirs use ("src");
+   for Object_Dir use "obj";
+   for Exec_Dir use "bin";
+   for Main use ("flightsim.adb");
+
+   package Compiler is
+      for Driver ("C") use "gcc";
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2012", "-gnatwa", "-gnatwl", "-gnatwJ", "-gnatyM160", "-g", "-gnata");
+      for Default_Switches ("C") use ("-O2", "-Wall", "-g");
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-E");   --  tracebacks on exceptions
+   end Binder;
+
+   package Linker is
+      for Default_Switches ("Ada") use ("-lOpenGL", "-lGLX", "-lX11", "-lcurl", "-lpulse-simple", "-lpulse", "-g");
+   end Linker;
+end Flightsim;

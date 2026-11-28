@@ -1,0 +1,245 @@
+--  Ada Flight Simulator - main program
+--
+--  flightsim [--airport ICAO] [--runway 04L] [--metar "RAW METAR"] [--station ICAO]
+--            [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit]
+--            [--pos LAT,LON[,HEADING]]   (start anywhere in the world)
+--            [--joystick NAME] [--invert-throttle] [--no-sound]
+with Ada.Command_Line;          use Ada.Command_Line;
+with Ada.Text_IO;               use Ada.Text_IO;
+with Ada.Strings.Unbounded;     use Ada.Strings.Unbounded;
+with Ada.Exceptions;
+with Ada.Strings.Fixed;
+with Glib;
+with Ada.Real_Time;             use Ada.Real_Time;
+with Ada.Environment_Variables;
+with GNAT.OS_Lib;
+with Gdk.Event;
+with Gdk.Types;                 use type Gdk.Types.Gdk_Key_Type;
+with Gtk.Main;
+with Gtk.Window;                use Gtk.Window;
+with Gtk.Drawing_Area;          use Gtk.Drawing_Area;
+with Gtk.Widget;                use Gtk.Widget;
+with Gtk.Box;                   use Gtk.Box;
+with Menus;
+with Gtk_Extras;
+with Native_GL;
+with Sim;
+with Terrain;
+with Joystick;
+
+procedure Flightsim is
+   Win     : Gtk_Window;
+   Area    : Gtk_Drawing_Area;
+   Vbox    : Gtk_Box;
+   Cfg     : Sim.Config;
+   GL_Ok   : Boolean := False;
+
+   --  FLIGHTSIM_PROFILE=1 prints frame timing every 120 frames
+   Win_W    : Integer := 1600;
+   Win_H    : Integer := 900;
+   MSAA     : Natural := 4;
+   Profile  : constant Boolean := Ada.Environment_Variables.Exists ("FLIGHTSIM_PROFILE");
+   R_Acc    : Duration := 0.0;
+   N_Frames : Natural := 0;
+
+   procedure Handle_Realize (Self : access Gtk_Widget_Record'Class) is
+      Err : constant String := Native_GL.Create (Self, Integer (Self.Get_Allocated_Width),
+                                                 Integer (Self.Get_Allocated_Height), MSAA);
+   begin
+      if Err /= "" then
+         Put_Line (Standard_Error, "OpenGL: " & Err);
+         return;
+      end if;
+      Sim.Init_GL;
+      GL_Ok := True;
+   end Handle_Realize;
+
+   procedure Handle_Size (Self : access Gtk_Widget_Record'Class; Alloc : Gtk_Allocation) is
+      pragma Unreferenced (Self);
+   begin
+      Native_GL.Resize (Integer (Alloc.Width), Integer (Alloc.Height));
+      Sim.Resize (Integer (Alloc.Width), Integer (Alloc.Height));
+   end Handle_Size;
+
+   procedure Handle_Tick (Us : Long_Long_Integer) is
+      T0 : constant Time := Clock;
+   begin
+      Sim.Tick (Us);
+      if GL_Ok then
+         Native_GL.Make_Current;
+         Sim.Render;
+         Native_GL.Swap;     --  vsync'd
+      end if;
+      if Profile then
+         if Clock - T0 > Milliseconds (25) then
+            Put_Line ("hitch" & Integer (To_Duration (Clock - T0) * 1000)'Image & " ms: terrain"
+                      & Integer (Sim.Update_Ms (1))'Image & "  osm" & Integer (Sim.Update_Ms (2))'Image
+                      & "  scenery" & Integer (Sim.Update_Ms (3))'Image);
+         end if;
+         R_Acc := R_Acc + To_Duration (Clock - T0);
+         N_Frames := N_Frames + 1;
+         if N_Frames mod 120 = 0 then
+            Put_Line ("fps" & Integer (Sim.FPS)'Image & "  tick+render+swap ms" & Duration'Image (R_Acc / 120 * 1000)
+                      & "  terrain tiles" & Terrain.Tiles_Loaded'Image & " +" & Terrain.Tiles_Pending'Image);
+            R_Acc := 0.0;
+         end if;
+      end if;
+   exception
+      when E : others =>
+         Put_Line (Standard_Error, "frame: " & Ada.Exceptions.Exception_Information (E));
+         GL_Ok := False;
+   end Handle_Tick;
+
+   function On_Key_Press (Self : access Gtk_Widget_Record'Class; Event : Gdk.Event.Gdk_Event_Key) return Boolean is
+      pragma Unreferenced (Self);
+      use type Gdk.Types.Gdk_Modifier_Type;
+   begin
+      --  Ctrl+Q quits
+      if (Event.State and Gdk.Types.Control_Mask) /= 0
+        and then (Event.Keyval = Character'Pos ('q') or Event.Keyval = Character'Pos ('Q'))
+      then
+         Gtk.Main.Main_Quit;
+         return True;
+      end if;
+      --  Alt/Ctrl combinations and F10 go to GTK (menu mnemonics)
+      if (Event.State and (Gdk.Types.Mod1_Mask or Gdk.Types.Control_Mask)) /= 0
+        or else Event.Keyval = 16#FFC7#
+      then
+         return False;
+      end if;
+      if Event.Keyval = 16#FF1B# then   --  Escape: close the help overlay (never quits)
+         Sim.Show_Help := False;
+         return True;
+      end if;
+      Sim.Key (Event.Keyval, True);
+      return True;
+   end On_Key_Press;
+
+   function On_Key_Release (Self : access Gtk_Widget_Record'Class; Event : Gdk.Event.Gdk_Event_Key) return Boolean is
+      pragma Unreferenced (Self);
+   begin
+      Sim.Key (Event.Keyval, False);
+      return True;
+   end On_Key_Release;
+
+   procedure Handle_Destroy (Self : access Gtk_Widget_Record'Class) is
+      pragma Unreferenced (Self);
+   begin
+      Gtk.Main.Main_Quit;
+   end Handle_Destroy;
+
+   procedure Usage is
+   begin
+      Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
+                & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit] [--pos LAT,LON[,HDG]]"
+                & " [--aircraft c172|f16] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
+                & " [--size WxH] [--msaa N]");
+   end Usage;
+
+   I : Positive := 1;
+begin
+   while I <= Argument_Count loop
+      declare
+         A : constant String := Argument (I);
+         function Next return String is
+         begin
+            I := I + 1;
+            if I > Argument_Count then
+               Usage;
+               GNAT.OS_Lib.OS_Exit (1);
+            end if;
+            return Argument (I);
+         end Next;
+      begin
+         if A = "--airport" then
+            Cfg.Airport := To_Unbounded_String (Next);
+         elsif A = "--runway" then
+            Cfg.Runway := To_Unbounded_String (Next);
+         elsif A = "--metar" then
+            Cfg.Metar := To_Unbounded_String (Next);
+         elsif A = "--station" then
+            Cfg.Station := To_Unbounded_String (Next);
+         elsif A = "--air" then
+            Cfg.Air_Ft := Long_Float'Value (Next);
+         elsif A = "--pos" then
+            declare
+               V  : constant String := Next;
+               C1 : Natural := 0;
+               C2 : Natural := 0;
+            begin
+               for K in V'Range loop
+                  if V (K) = ',' then
+                     if C1 = 0 then C1 := K; else C2 := K; end if;
+                  end if;
+               end loop;
+               Cfg.Use_Pos := True;
+               Cfg.Pos_Lat := Long_Float'Value (V (V'First .. C1 - 1));
+               Cfg.Pos_Lon := Long_Float'Value (V (C1 + 1 .. (if C2 = 0 then V'Last else C2 - 1)));
+               Cfg.Pos_Hdg := (if C2 = 0 then 0.0 else Long_Float'Value (V (C2 + 1 .. V'Last)));
+            end;
+         elsif A = "--view" then
+            Cfg.Start_View := Sim.View_Kind'Value (Next);
+         elsif A = "--aircraft" then
+            Cfg.Aircraft_Id := To_Unbounded_String (Next);
+         elsif A = "--joystick" then
+            Joystick.Preferred := To_Unbounded_String (Next);
+         elsif A = "--invert-throttle" then
+            Joystick.Invert_Throttle := True;
+         elsif A = "--size" then
+            declare
+               V : constant String := Next;
+               X : constant Natural := Ada.Strings.Fixed.Index (V, "x");
+            begin
+               Win_W := Integer'Value (V (V'First .. X - 1));
+               Win_H := Integer'Value (V (X + 1 .. V'Last));
+            end;
+         elsif A = "--msaa" then
+            MSAA := Natural'Value (Next);
+         elsif A = "--ils" then
+            Cfg.Tune_ILS := True;
+         elsif A = "--map" then
+            Cfg.Map_NM := Long_Float'Value (Next);
+         elsif A = "--no-osm" then
+            Cfg.No_OSM := True;
+         elsif A = "--no-sound" then
+            Cfg.No_Sound := True;
+         elsif A = "--time-offset" then
+            Cfg.Time_Offset_H := Long_Float'Value (Next);
+         else
+            Usage;
+            GNAT.OS_Lib.OS_Exit (1);
+         end if;
+      end;
+      I := I + 1;
+   end loop;
+
+   Sim.Init (Cfg);
+
+   --  OpenGL output uses GLX directly (fast path); on Wayland run through XWayland
+   Ada.Environment_Variables.Set ("GDK_BACKEND", "x11");
+   Gtk.Main.Init;
+   Gtk_New (Win);
+   Win.Set_Title ("Ada Flight Simulator");
+   Win.Set_Default_Size (Glib.Gint (Win_W), Glib.Gint (Win_H));
+   Win.On_Destroy (Handle_Destroy'Unrestricted_Access);
+   Win.On_Key_Press_Event (On_Key_Press'Unrestricted_Access);
+   Win.On_Key_Release_Event (On_Key_Release'Unrestricted_Access);
+
+   Gtk_New_Vbox (Vbox, Homogeneous => False, Spacing => 0);
+   Win.Add (Vbox);
+   Vbox.Pack_Start (Menus.Build (Win), False, False, 0);
+
+   Gtk_New (Area);
+   Area.Set_App_Paintable (True);
+   Gtk_Extras.Set_Double_Buffered (Area, False);
+   Area.On_Realize (Handle_Realize'Unrestricted_Access, After => True);
+   Area.On_Size_Allocate (Handle_Size'Unrestricted_Access);
+   Vbox.Pack_Start (Area, True, True, 0);
+
+   Gtk_Extras.Add_Tick (Area, Handle_Tick'Unrestricted_Access);
+   Win.Show_All;
+   Gtk.Main.Main;
+
+   Sim.Shutdown;
+   GNAT.OS_Lib.OS_Exit (0);   --  do not wait for in-flight downloads
+end Flightsim;

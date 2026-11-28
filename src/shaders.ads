@@ -1,0 +1,49 @@
+--  GLSL program helpers
+with GL;      use GL;
+with Math3D;
+
+package Shaders is
+   Shader_Error : exception;
+
+   --  Attribute locations are bound in order: names separated by ','
+   --  e.g. "a_pos,a_normal,a_uv" -> 0, 1, 2
+   function Build (Vertex_Src, Fragment_Src, Attributes : String) return GLuint;
+
+   function Loc (Program : GLuint; Name : String) return GLint;
+
+   procedure Set (Program : GLuint; Name : String; M : Math3D.Mat4);
+   procedure Set (Program : GLuint; Name : String; V : Float);
+   procedure Set (Program : GLuint; Name : String; X, Y, Z : Float);
+   procedure Set (Program : GLuint; Name : String; X, Y, Z, W : Float);
+   procedure Set_Int (Program : GLuint; Name : String; V : Integer);
+
+   --  Shared GLSL snippet: fog + haze colour, used by every world shader.
+   --  Requires uniforms u_fog_color (vec3), u_fog_dist (float).
+   Fog_GLSL : constant String :=
+     "uniform vec3 u_fog_color; uniform float u_fog_dist;" & ASCII.LF &
+     "vec3 apply_fog(vec3 c, float d) {" & ASCII.LF &
+     "  float f = 1.0 - exp(-pow(d / u_fog_dist, 1.6) * 3.0);" & ASCII.LF &
+     "  return mix(c, u_fog_color, clamp(f, 0.0, 1.0)); }" & ASCII.LF;
+
+   --  Shared water shading (terrain sea pixels and OSM water polygons look the same).
+   --  Requires Fog_GLSL first and uniforms u_sun, u_sun_color, u_ambient, u_zenith, u_time.
+   --  wave: world-fixed metres (pattern repeats every 4096 m); world: camera-relative position.
+   Water_GLSL : constant String :=
+     "uniform vec3 u_zenith; uniform float u_time;" & ASCII.LF &
+     "const float WTP = 6.2831853 / 4096.0;" & ASCII.LF &
+     "vec2 wave_slope(vec2 p) { vec2 s = vec2(0.0);" &
+     "  vec4 k[6] = vec4[6](vec4(512.0, 128.0, 0.020, 0.9), vec4(-256.0, 384.0, 0.016, 1.3)," &
+     "     vec4(640.0, -448.0, 0.012, 1.7), vec4(-1024.0, -896.0, 0.009, 2.3), vec4(1536.0, 640.0, 0.006, 2.9)," &
+     "     vec4(-2048.0, 1792.0, 0.004, 3.7));" &
+     "  for (int i = 0; i < 6; i++) { vec2 d = k[i].xy * WTP; float ph = dot(d, p) + u_time * k[i].w;" &
+     "     s += d * k[i].z / length(d) * cos(ph) * 3.5; } return s; }" & ASCII.LF &
+     "vec3 water_color(vec2 wave, vec3 world) { float dist = length(world); vec3 view = -world / max(dist, 0.001);" &
+     " vec2 sl = wave_slope(wave) * (1.0 - smoothstep(200.0, 2500.0, dist));" &
+     " vec3 n = normalize(vec3(-sl, 1.0));" &
+     " float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, view), 0.0), 5.0);" &
+     " vec3 r = reflect(-view, n);" &
+     " vec3 sky = mix(u_fog_color, u_zenith, clamp(r.z * 2.5, 0.0, 1.0));" &
+     " vec3 deep = vec3(0.015, 0.06, 0.08) * (u_ambient * 1.5 + u_sun_color * max(u_sun.z, 0.0));" &
+     " float spec = pow(max(dot(r, u_sun), 0.0), 120.0) * 0.9 * step(0.0, u_sun.z);" &
+     " return mix(deep, sky, fres) + u_sun_color * spec; }" & ASCII.LF;
+end Shaders;

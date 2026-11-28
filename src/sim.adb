@@ -1,0 +1,790 @@
+with Ada.Real_Time;
+with Ada.Text_IO;  use Ada.Text_IO;
+with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
+with Ada.Characters.Handling;
+with Ada.Exceptions;
+with Aircraft; use type Aircraft.Engine_Kind;
+with Gdk.Types.Keysyms; use Gdk.Types.Keysyms;
+with GL;           use GL;
+with Interfaces.C; use type Interfaces.C.unsigned;
+with System;
+use type Gdk.Types.Gdk_Key_Type;
+with Geo;
+with Net;
+with Airports;
+with Terrain;
+with Scenery;
+with Sky;
+with Plane_Model;
+with Precip;
+with Ada.Numerics.Float_Random;
+with Nav;
+with Vector_Tiles;
+with HUD_Layer;
+with Joystick;
+with Sound;
+with Capture;
+with Render_Ctx;   use Render_Ctx;
+
+package body Sim is
+
+   Cfg : Config;
+   Width, Height : Integer := 1;
+
+   Start_Lat, Start_Lon, Start_Elev, Start_Hdg : Real := 0.0;
+
+   --  held keys
+   K_Up, K_Down, K_Left, K_Right, K_Rud_L, K_Rud_R : Boolean := False;
+   K_Thr_Up, K_Thr_Dn, K_Brake, K_Trim_Up, K_Trim_Dn : Boolean := False;
+   K_Orb_L, K_Orb_R, K_Orb_U, K_Orb_D, K_Zoom_In, K_Zoom_Out : Boolean := False;
+
+   K_Look_L, K_Look_R : Boolean := False;
+   Key_Elev, Key_Ail, Key_Rud : Real := 0.0;   --  keyboard contributions
+   Prev_Joy_Thr : Real := -1.0;
+   Look_Yaw, Look_Pitch : Real := 0.0;         --  cockpit head direction, deg
+   Last_Dt    : Real := 0.0;
+   Clock_Real   : Boolean := True;   --  follow the computer clock (plus Clock_Offset)
+   Clock_Offset : Real := 0.0;       --  seconds
+   Clock_Fixed  : Real := 0.0;       --  J2000 seconds when not following the computer clock
+   Orbit_Az   : Real := 0.0;     --  deg relative to aircraft heading (0 = behind)
+   Orbit_El   : Real := 12.0;
+   Orbit_Dist : Real := 22.0;
+   Chase_Yaw  : Real := 0.0;
+   Prop_Angle : Real := 0.0;
+
+   Last_Us    : Long_Long_Integer := 0;
+   Load_Time  : Real := 0.0;
+   Fps_Acc    : Real := 0.0;
+   Fps_Frames : Natural := 0;
+
+   Gen : Ada.Numerics.Float_Random.Generator;
+   Lightning : Real := 0.0;           --  current flash brightness
+   Next_Strike : Real := 5.0;         --  seconds
+
+   Flash_Text : Unbounded_String;
+   Flash_Time : Real := 0.0;
+
+   procedure Flash (Text : String) is
+   begin
+      Flash_Text := To_Unbounded_String (Text);
+      Flash_Time := 4.0;
+   end Flash;
+
+   function Message return String is (if Flash_Time > 0.0 then To_String (Flash_Text) else "");
+
+   Reset_Armed : Real := 0.0;          --  seconds left to confirm a reset with R
+
+   procedure Toggle_Gear is
+   begin
+      if not Aircraft.Current.Retract then
+         Flash ("This aircraft has fixed landing gear");
+      elsif Ctl.Gear_Down and then Plane.On_Ground then
+         Flash ("Gear stays down while on the ground");
+      else
+         Ctl.Gear_Down := not Ctl.Gear_Down;
+         Flash (if Ctl.Gear_Down then "Gear down" else "Gear up");
+      end if;
+   end Toggle_Gear;
+
+   procedure Shift_Clock (Seconds : Real) is
+   begin
+      if Clock_Real then
+         Clock_Offset := Clock_Offset + Seconds;
+      else
+         Clock_Fixed := Clock_Fixed + Seconds;
+      end if;
+   end Shift_Clock;
+
+   procedure Place_At_Start is
+      H : Real;
+      Known : Boolean;
+   begin
+      Terrain.Height_At (Start_Lat, Start_Lon, H, Known);
+      if not Known then
+         H := Start_Elev;
+      end if;
+      Aircraft.Reset (Plane, Start_Lat, Start_Lon, H, Start_Hdg);
+      Ctl := (others => <>);
+      Ctl.Parking_Brake := True;
+      Prev_Joy_Thr := -1.0;
+      Ctl.Gear_Down := True;
+      if Cfg.Air_Ft > 0.0 then
+         --  airborne start: 3 km behind the threshold (more for fast aircraft), on the centreline
+         declare
+            M   : Aircraft.Model renames Aircraft.Current;
+            Lat : Real := Start_Lat;
+            Lon : Real := Start_Lon;
+            V   : constant Real := M.Air_Start_Kt * 0.514_444;
+            Back : constant Real := Real'Max (3000.0, V * 30.0);
+         begin
+            if not Cfg.Use_Pos then
+               Geo.Offset (Lat, Lon, -Back * Sin (Start_Hdg * Deg), -Back * Cos (Start_Hdg * Deg));
+            end if;
+            Plane.Lat := Lat;
+            Plane.Lon := Lon;
+            Plane.Alt := H + Cfg.Air_Ft * 0.3048;
+            Plane.V_NED := (V * Cos (Start_Hdg * Deg), V * Sin (Start_Hdg * Deg), 0.0);
+            Plane.Q := From_Euler (0.0, 2.5 * Deg, Start_Hdg * Deg);
+            Ctl.Parking_Brake := False;
+            Ctl.Throttle := M.Air_Start_Throttle;
+            Plane.N1 := Ctl.Throttle / 0.95;
+            if M.Retract then
+               Ctl.Gear_Down := False;
+               Plane.Gear_Pos := 0.0;
+            end if;
+            if not M.FBW then
+               Ctl.Trim := -0.03;
+            end if;
+         end;
+      end if;
+      Chase_Yaw := Start_Hdg;
+   end Place_At_Start;
+
+   --  Choose the start point at airport Idx (runway "" = most into the wind)
+   procedure Choose_Start (Idx : Positive; Runway : String) is
+      A : constant Airports.Airport := Airports.All_Airports (Idx);
+      Chosen : Unbounded_String;
+   begin
+      Airports.Runway_Start (Idx, Runway, Wx.Wind_From, Start_Lat, Start_Lon, Start_Elev, Start_Hdg, Chosen);
+      Start_Info := To_Unbounded_String
+        (To_String (A.Ident) & " " & To_String (A.Name)
+         & (if Length (Chosen) > 0 then "  runway " & To_String (Chosen) else ""));
+      Put_Line ("Start: " & To_String (Start_Info));
+   end Choose_Start;
+
+   procedure Init (C : Config) is
+      Idx : Natural;
+      Cache : constant String := To_String (C.Cache_Dir);
+   begin
+      Cfg := C;
+      Clock_Offset := C.Time_Offset_H * 3600.0;
+      Aircraft.Load_Model (To_String (C.Data_Dir) & "/aircraft/" & To_String (C.Aircraft_Id) & ".acf");
+      View := C.Start_View;
+      Net.Init;
+      Airports.Load (Cache);
+      Airports.Register_Flat_Zones;
+      Terrain.Start (Cache, Workers => 8);
+      if not C.No_OSM then
+         Vector_Tiles.Start (Cache, Workers => 3);
+         Scenery.Bridges_Only := True;      --  buildings/taxiways now come from the vector tiles
+      end if;
+
+      Idx := Airports.Find (To_String (C.Airport));
+      if Idx = 0 then
+         raise Program_Error with "unknown airport " & To_String (C.Airport);
+      end if;
+      declare
+         A : constant Airports.Airport := Airports.All_Airports (Idx);
+      begin
+         if Length (C.Metar) > 0 then
+            Weather.Set_Fixed_Metar (To_String (C.Metar));
+         end if;
+         if Length (C.Station) > 0 then
+            Weather.Set_Station (To_String (C.Station));
+         end if;
+         if C.Use_Pos then
+            Weather.Set_Position (C.Pos_Lat, C.Pos_Lon);
+         else
+            Weather.Set_Position (A.Lat, A.Lon);
+         end if;
+         Weather.Start;
+         --  wait briefly for live weather so we can pick the runway into the wind
+         for I in 1 .. 80 loop
+            exit when Weather.Current.Valid;
+            delay 0.1;
+         end loop;
+         Wx := Weather.Current;
+         Choose_Start (Idx, To_String (C.Runway));
+         if C.Use_Pos then
+            Start_Lat := C.Pos_Lat;
+            Start_Lon := C.Pos_Lon;
+            Start_Hdg := C.Pos_Hdg;
+            Start_Elev := Terrain.Sample_Elevation (C.Pos_Lat, C.Pos_Lon);
+            Start_Info := To_Unbounded_String ("Free start position");
+         end if;
+      end;
+      Place_At_Start;
+      Map_Range_NM := C.Map_NM;
+      if C.Tune_ILS and then Nav.Tune_ILS_Ahead (Plane) then
+         Put_Line ("NAV1: " & Nav.Label (Nav.NAV1));
+      end if;
+      if not C.No_Sound then
+         Sound.Start;
+      end if;
+      Scenery.Load_Scenery (To_String (C.Data_Dir), To_String (C.Cache_Dir));
+   end Init;
+
+   procedure Reset_Aircraft is
+   begin
+      Place_At_Start;
+   end Reset_Aircraft;
+
+   --  from the terrain itself: the derived On_Ground/AGL are stale until the first step
+   function Height_Above_Ground return Real is
+      H : Real;
+      Known : Boolean;
+   begin
+      Terrain.Height_At (Plane.Lat, Plane.Lon, H, Known);
+      if not Known then
+         H := Terrain.Sample_Elevation (Plane.Lat, Plane.Lon);
+      end if;
+      return Plane.Alt - Aircraft.Gear_Height - H;
+   end Height_Above_Ground;
+
+   function Set_Aircraft (Id : String) return String is
+   begin
+      Aircraft.Load_Model (To_String (Cfg.Data_Dir) & "/aircraft/" & Id & ".acf");
+      Cfg.Aircraft_Id := To_Unbounded_String (Id);
+      if Plane.Crashed then
+         Place_At_Start;
+      elsif Height_Above_Ground < 10.0 then
+         --  swap in place: same spot and heading, at rest on the new aircraft's gear
+         declare
+            Lat : constant Real := Plane.Lat;
+            Lon : constant Real := Plane.Lon;
+            Hdg : constant Real := Plane.Heading;
+            H   : Real := Plane.Ground_Elev;
+            Known : Boolean;
+         begin
+            Terrain.Height_At (Lat, Lon, H, Known);
+            if not Known then
+               H := Plane.Ground_Elev;
+            end if;
+            Aircraft.Reset (Plane, Lat, Lon, H, Hdg);
+            Ctl := (others => <>);
+            Ctl.Parking_Brake := True;
+            Ctl.Gear_Down := True;
+         end;
+         Flash ("Aircraft: " & Id);
+      else
+         --  in flight: keep position, attitude and track; bring the speed into the
+         --  new aircraft's normal range (no 500 kt Cessna, no 100 kt F-16)
+         declare
+            M  : Aircraft.Model renames Aircraft.Current;
+            Ref : constant Real := M.Air_Start_Kt * 0.514_444;
+            Sp : constant Real := Length (Plane.V_NED);
+            New_Sp : constant Real := Clamp (Sp, Ref * 0.8, Ref * 1.6);
+         begin
+            if Sp > 1.0 then
+               Plane.V_NED := Plane.V_NED * (New_Sp / Sp);
+            else
+               Plane.V_NED := (Ref * Cos (Plane.Heading * Deg), Ref * Sin (Plane.Heading * Deg), 0.0);
+            end if;
+            Plane.Omega := Zero3;
+            Plane.Fbw_Int := 0.0;
+            Plane.Afterburner := False;
+            Plane.Flap_Deg := 0.0;
+            Plane.Speedbrake_Pos := 0.0;
+            Ctl.Flaps := 0;
+            Ctl.Speedbrake := False;
+            Ctl.Parking_Brake := False;
+            Ctl.Trim := (if M.FBW then 0.0 else -0.03);
+            if not M.Retract then
+               Ctl.Gear_Down := True;
+               Plane.Gear_Pos := 1.0;
+            else
+               Plane.Gear_Pos := (if Ctl.Gear_Down then 1.0 else 0.0);
+            end if;
+            if Ctl.Throttle < 0.3 then
+               Ctl.Throttle := M.Air_Start_Throttle;
+            end if;
+            Ctl.Throttle := Real'Min (Ctl.Throttle, 0.95);
+            Plane.N1 := Ctl.Throttle / 0.95;
+         end;
+         Flash ("Aircraft: " & Id);
+      end if;
+      return "";
+   exception
+      when E : others =>
+         return "Could not load aircraft " & Id & ": " & Ada.Exceptions.Exception_Message (E);
+   end Set_Aircraft;
+
+   function Aircraft_Id return String is (To_String (Cfg.Aircraft_Id));
+   function Data_Dir return String is (To_String (Cfg.Data_Dir));
+
+   function Relocate (Airport, Runway : String; Air_Ft : Real) return String is
+      Idx : constant Natural := Airports.Find (Airport);
+   begin
+      if Idx = 0 then
+         return "Unknown airport: " & Airport;
+      elsif Airports.All_Airports (Idx).First_Rwy = 0 then
+         return Airport & " has no runway data";
+      end if;
+      Cfg.Airport := To_Unbounded_String (Airport);
+      Cfg.Runway := To_Unbounded_String (Runway);
+      Cfg.Air_Ft := Air_Ft;
+      Cfg.Use_Pos := False;
+      Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
+      Weather.Refresh_Now;
+      Choose_Start (Idx, Runway);
+      Place_At_Start;
+      Loading := True;
+      Load_Time := 0.0;
+      return "";
+   end Relocate;
+
+   function Clock_J2000 return Real is
+     (if Clock_Real then Sky.Now_J2000 + Clock_Offset else Clock_Fixed);
+
+   procedure Set_Clock (J2000 : Real) is
+   begin
+      Clock_Real := False;
+      Clock_Fixed := J2000;
+   end Set_Clock;
+
+   procedure Use_Real_Clock is
+   begin
+      Clock_Real := True;
+      Clock_Offset := 0.0;
+      Clock_Rate := 1.0;
+   end Use_Real_Clock;
+
+   function Real_Clock return Boolean is (Clock_Real and then Clock_Offset = 0.0);
+
+   procedure Init_GL is
+      function C_Str (A : System.Address) return String is
+         function Strlen (P : System.Address) return Interfaces.C.size_t;
+         pragma Import (C, Strlen, "strlen");
+         N : constant Natural := Natural (Strlen (A));
+         S : String (1 .. N);
+         for S'Address use A;
+         pragma Import (Ada, S);
+      begin
+         return S;
+      end C_Str;
+   begin
+      Put_Line ("OpenGL: " & C_Str (Get_String (GL_RENDERER)) & " / " & C_Str (Get_String (GL_VERSION)));
+      Terrain.Init_GL;
+      Scenery.Init_GL;
+      Sky.Init_GL;
+      Plane_Model.Init_GL;
+      Vector_Tiles.Init_GL;
+      Precip.Init_GL;
+      HUD_Layer.Init_GL;
+   end Init_GL;
+
+   procedure Resize (Width, Height : Integer) is
+   begin
+      Sim.Width := Integer'Max (Width, 1);
+      Sim.Height := Integer'Max (Height, 1);
+   end Resize;
+
+   function Approach (Cur, Target, Rate, Dt : Real) return Real is
+   begin
+      if Cur < Target then
+         return Real'Min (Target, Cur + Rate * Dt);
+      else
+         return Real'Max (Target, Cur - Rate * Dt);
+      end if;
+   end Approach;
+
+   procedure Update_Controls (Dt : Real) is
+      function Axis (Neg, Pos : Boolean) return Real is
+        ((if Pos then 1.0 else 0.0) - (if Neg then 1.0 else 0.0));
+      E : constant Real := Axis (K_Up, K_Down);       --  down arrow = pull
+      A : constant Real := Axis (K_Left, K_Right);
+      R : constant Real := Axis (K_Rud_L, K_Rud_R);
+   begin
+      Joystick.Poll (Dt);
+      Key_Elev := Approach (Key_Elev, E, (if E /= 0.0 then 1.2 else 2.5), Dt);
+      Key_Ail := Approach (Key_Ail, A, (if A /= 0.0 then 2.0 else 3.0), Dt);
+      Key_Rud := Approach (Key_Rud, R, (if R /= 0.0 then 2.0 else 3.0), Dt);
+      Ctl.Elevator := Clamp (Key_Elev + Joystick.Pitch, -1.0, 1.0);
+      Ctl.Aileron := Clamp (Key_Ail + Joystick.Roll, -1.0, 1.0);
+      Ctl.Rudder := Clamp (Key_Rud + Joystick.Yaw, -1.0, 1.0);
+
+      if K_Thr_Up then
+         Ctl.Throttle := Clamp (Ctl.Throttle + 0.5 * Dt, 0.0, 1.0);
+      elsif K_Thr_Dn then
+         Ctl.Throttle := Clamp (Ctl.Throttle - 0.5 * Dt, 0.0, 1.0);
+      end if;
+      --  throttle lever: whichever input changed last wins
+      if Joystick.Has_Throttle then
+         declare
+            T : constant Real := Joystick.Throttle;
+         begin
+            if Prev_Joy_Thr < 0.0 or else abs (T - Prev_Joy_Thr) > 0.004 then
+               Ctl.Throttle := T;
+               Prev_Joy_Thr := T;
+            end if;
+         end;
+      end if;
+
+      --  joystick buttons (WingMan Extreme Digital 3D layout)
+      if Joystick.Pressed (1) then
+         View := (if View = View_Kind'Last then View_Kind'First else View_Kind'Succ (View));
+      end if;
+      if Joystick.Pressed (2) then
+         Ctl.Flaps := Natural'Max (Ctl.Flaps - 1, 0);
+      end if;
+      if Joystick.Pressed (3) then
+         Ctl.Flaps := Natural'Min (Ctl.Flaps + 1, Aircraft.Current.Flap_Notches);
+      end if;
+      if Joystick.Pressed (6) then
+         Capture.Request_Screenshot;
+      end if;
+
+      if K_Trim_Up or Joystick.Button (5) then
+         Ctl.Trim := Clamp (Ctl.Trim + 0.15 * Dt, -0.5, 0.5);
+      elsif K_Trim_Dn or Joystick.Button (4) then
+         Ctl.Trim := Clamp (Ctl.Trim - 0.15 * Dt, -0.5, 0.5);
+      end if;
+      Ctl.Brake := (if K_Brake or Joystick.Button (0) then 1.0 else 0.0);
+      if Ctl.Brake > 0.0 and then Ctl.Parking_Brake and then Joystick.Pressed (0) then
+         Ctl.Parking_Brake := False;      --  trigger releases the parking brake
+      end if;
+
+      --  hat: look around in the cockpit, orbit in orbit view
+      if View = Orbit then
+         Orbit_Az := Orbit_Az + 60.0 * Dt * Real (Joystick.Hat_X);
+         Orbit_El := Clamp (Orbit_El - 40.0 * Dt * Real (Joystick.Hat_Y), -10.0, 85.0);
+         Look_Yaw := 0.0;
+         Look_Pitch := 0.0;
+      else
+         Look_Yaw := Approach (Look_Yaw, 75.0 * Real (Joystick.Hat_X) + (if K_Look_L then -75.0 elsif K_Look_R then 75.0 else 0.0),
+                               220.0, Dt);
+         Look_Pitch := Approach (Look_Pitch, -25.0 * Real (Joystick.Hat_Y), 120.0, Dt);
+      end if;
+
+      if K_Orb_L then Orbit_Az := Orbit_Az - 60.0 * Dt; end if;
+      if K_Orb_R then Orbit_Az := Orbit_Az + 60.0 * Dt; end if;
+      if K_Orb_U then Orbit_El := Clamp (Orbit_El + 40.0 * Dt, -10.0, 85.0); end if;
+      if K_Orb_D then Orbit_El := Clamp (Orbit_El - 40.0 * Dt, -10.0, 85.0); end if;
+      if K_Zoom_In then Orbit_Dist := Clamp (Orbit_Dist * (1.0 - 1.0 * Dt), 8.0, 2000.0); end if;
+      if K_Zoom_Out then Orbit_Dist := Clamp (Orbit_Dist * (1.0 + 1.0 * Dt), 8.0, 2000.0); end if;
+   end Update_Controls;
+
+   procedure Tick (Frame_Time_Us : Long_Long_Integer) is
+      Dt : Real := 0.0;
+   begin
+      if Last_Us /= 0 then
+         Dt := Real (Frame_Time_Us - Last_Us) / 1.0E6;
+      end if;
+      Last_Us := Frame_Time_Us;
+      Dt := Clamp (Dt, 0.0, 0.1);
+
+      Fps_Acc := Fps_Acc + Dt;
+      Fps_Frames := Fps_Frames + 1;
+      if Fps_Acc > 0.5 then
+         FPS := Real (Fps_Frames) / Fps_Acc;
+         Fps_Acc := 0.0;
+         Fps_Frames := 0;
+      end if;
+
+      Wx := Weather.Current;
+      Update_Controls (Dt);
+
+      if Loading then
+         Load_Time := Load_Time + Dt;
+         if Terrain.Detail_At (Plane.Lat, Plane.Lon) >= 13
+           or else (Load_Time > 45.0 and then Terrain.Detail_At (Plane.Lat, Plane.Lon) > 0)
+           or else Load_Time > 90.0
+         then
+            Loading := False;
+            Place_At_Start;
+            Put_Line ("Scenery ready after" & Integer (Load_Time)'Image & " s");
+         end if;
+      elsif not Paused and then Dialogs_Open = 0 then
+         declare
+            Was_On_Ground : constant Boolean := Plane.On_Ground;
+            Sink : constant Real := Plane.V_NED.Z;
+         begin
+            Aircraft.Step (Plane, Ctl, Wx, Dt * Sim_Rate);
+            if Plane.On_Ground and not Was_On_Ground then
+               Sound.Touchdown (Sink);
+            end if;
+         end;
+         Weather.Set_Position (Plane.Lat, Plane.Lon);
+      end if;
+      Last_Dt := Dt;
+      Flash_Time := Flash_Time - Dt;
+      Reset_Armed := Real'Max (Reset_Armed - Dt, 0.0);
+      --  lightning in thunderstorms: flicker, then thunder after a delay
+      Lightning := Lightning * Exp (-9.0 * Dt);
+      if Wx.Thunder and then not Paused and then Dialogs_Open = 0 then
+         Next_Strike := Next_Strike - Dt;
+         if Next_Strike < 0.0 then
+            declare
+               R : constant Real := Real (Ada.Numerics.Float_Random.Random (Gen));
+            begin
+               Lightning := 0.6 + 0.6 * R;
+               Next_Strike := 3.0 + 15.0 * Real (Ada.Numerics.Float_Random.Random (Gen));
+               Sound.Thunder (0.8 + 6.0 * R, 0.4 + 0.6 * (1.0 - R));
+            end;
+         elsif Next_Strike < 0.25 and then Lightning < 0.2 and then Ada.Numerics.Float_Random.Random (Gen) < 0.05 then
+            Lightning := 0.7;            --  re-strike flicker
+         end if;
+      end if;
+      if not Paused and then Dialogs_Open = 0 then
+         if not Clock_Real then
+            Clock_Fixed := Clock_Fixed + Dt * Clock_Rate;
+         elsif Clock_Rate /= 1.0 then
+            Clock_Offset := Clock_Offset + Dt * (Clock_Rate - 1.0);
+         end if;
+      end if;
+      Sound.Set ((RPM          => (if Loading then 0.0 else Plane.RPM),
+                  Throttle     => Ctl.Throttle,
+                  TAS          => Plane.TAS,
+                  Ground_Spd   => Plane.GS_Kt * 0.514,
+                  On_Ground    => Plane.On_Ground,
+                  Stall        => Plane.Stall_Warn and not Plane.On_Ground,
+                  Flaps_Moving => abs (Plane.Flap_Deg - Real (Ctl.Flaps) * Aircraft.Current.Flap_Max
+                                       / Real (Natural'Max (Aircraft.Current.Flap_Notches, 1))) > 0.05
+                                  or else (Plane.Gear_Pos > 0.01 and Plane.Gear_Pos < 0.99),
+                  Jet          => Aircraft.Current.Engine = Aircraft.Jet,
+                  N1           => Plane.N1,
+                  Afterburner  => Plane.Afterburner,
+                  Crashed      => Plane.Crashed,
+                  Paused       => Paused or Loading or Dialogs_Open > 0,
+                  Outside      => View /= Cockpit,
+                  Rain         => Precip.Intensity (Wx, Plane.Alt)));
+      Prop_Angle := Prop_Angle + Plane.RPM / 60.0 * 2.0 * Pi * Dt * 0.13;   --  stroboscopic slow-down
+      --  chase camera follows heading smoothly
+      declare
+         D : Real := Plane.Heading - Chase_Yaw;
+      begin
+         if D > 180.0 then D := D - 360.0; elsif D < -180.0 then D := D + 360.0; end if;
+         Chase_Yaw := Chase_Yaw + D * Clamp (2.0 * Dt, 0.0, 1.0);
+      end;
+      Frame.Time_S := Frame.Time_S + Dt;
+   end Tick;
+
+   --  NED -> ECEF rotation at a point
+   function NED_To_ECEF (Lat, Lon : Real) return Mat3 is
+      P : constant Mat3 := ((0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0));
+   begin
+      return Transpose (Geo.ECEF_To_ENU (Lat, Lon)) * P;
+   end NED_To_ECEF;
+
+   procedure Render is
+      Plane_ECEF : constant Vec3 := Geo.To_ECEF ((Plane.Lat, Plane.Lon, Plane.Alt));
+      N2E        : constant Mat3 := NED_To_ECEF (Plane.Lat, Plane.Lon);
+      Body_ECEF  : constant Mat3 := N2E * To_Mat3 (Plane.Q);
+      Cam        : Vec3;
+      Fwd, Right, Up : Vec3;     --  camera axes in ECEF
+      Fov        : Real := 60.0;
+      Aspect     : constant Real := Real (Width) / Real (Height);
+   begin
+      Fov_Deg := (if View = Cockpit then 62.0 else 60.0);
+      case View is
+         when Cockpit =>
+            declare
+               Eye_Body : constant Vec3 := Aircraft.Current.Eye;
+               Tilt : constant Real := (-4.0 + Look_Pitch) * Deg;   --  slightly down over the cowling
+               Yw   : constant Real := Look_Yaw * Deg;
+               F_B  : constant Vec3 := (Cos (Tilt) * Cos (Yw), Cos (Tilt) * Sin (Yw), -Sin (Tilt));
+               R_B  : constant Vec3 := (-Sin (Yw), Cos (Yw), 0.0);
+               D_B  : constant Vec3 := Cross (F_B, R_B);
+            begin
+               Cam := Plane_ECEF + Body_ECEF * Eye_Body;
+               Fwd := Body_ECEF * F_B;
+               Right := Body_ECEF * R_B;
+               Up := -(Body_ECEF * D_B);
+               Fov := 62.0;
+            end;
+         when Chase | Orbit =>
+            declare
+               Az   : constant Real :=
+                 ((if View = Chase then Chase_Yaw else Plane.Heading) + Orbit_Az) * Deg;
+               El   : constant Real := (if View = Chase then 8.0 else Orbit_El) * Deg;
+               Dist : constant Real := (if View = Chase then Aircraft.Current.Chase_Dist else Orbit_Dist);
+               Off_NED : constant Vec3 := (-Cos (Az) * Cos (El) * Dist, -Sin (Az) * Cos (El) * Dist, -Sin (El) * Dist);
+               Up_E : constant Vec3 := N2E * Vec3'(0.0, 0.0, -1.0);
+               Target : constant Vec3 := Plane_ECEF + Up_E * 1.0;
+            begin
+               Cam := Plane_ECEF + N2E * Off_NED;
+               --  keep the camera above the ground
+               declare
+                  G : constant Geo.Geodetic := Geo.To_Geodetic (Cam);
+                  H : Real;
+                  Known : Boolean;
+               begin
+                  Terrain.Height_At (G.Lat, G.Lon, H, Known);
+                  if Known and then G.Alt < H + 1.5 then
+                     Cam := Geo.To_ECEF ((G.Lat, G.Lon, H + 1.5));
+                  end if;
+               end;
+               Fwd := Normalize (Target - Cam);
+               Right := Normalize (Cross (Fwd, Up_E));
+               Up := Cross (Right, Fwd);
+            end;
+      end case;
+
+      declare
+         G : constant Geo.Geodetic := Geo.To_Geodetic (Cam);
+         To_ENU : constant Mat3 := Geo.ECEF_To_ENU (G.Lat, G.Lon);
+         F : constant Vec3 := To_ENU * Fwd;
+         R : constant Vec3 := To_ENU * Right;
+         U : constant Vec3 := To_ENU * Up;
+         Eye : constant Mat3 := ((R.X, R.Y, R.Z), (U.X, U.Y, U.Z), (-F.X, -F.Y, -F.Z));
+         Eye4 : constant Mat4 := Rot_Trans (Eye, Zero3);
+         Sun : constant Vec3 := Sky.Sun_ENU (G.Lat, G.Lon, Clock_J2000);
+         Tan_Half : constant Real := Tan (Fov * Deg / 2.0);
+      begin
+         Frame.Cam_ECEF := Cam;
+         Frame.Cam_Lat := G.Lat;
+         Frame.Cam_Lon := G.Lon;
+         Frame.Cam_Alt := G.Alt;
+         Frame.ECEF_To_Cam_ENU := To_ENU;
+         Frame.Width := Width;
+         Frame.Height := Height;
+         Sky.Set_Lighting (Wx, Sun, G.Lat, G.Lon, G.Alt);
+         if Lightning > 0.01 then
+            Frame.Ambient := Frame.Ambient + Vec3'(0.75, 0.8, 1.0) * Lightning;
+            Frame.Fog_Color := Frame.Fog_Color + Vec3'(0.45, 0.48, 0.6) * Lightning;
+            Frame.Sky_Zenith := Frame.Sky_Zenith + Vec3'(0.35, 0.38, 0.5) * Lightning;
+         end if;
+         Scenery.Night_Factor := Sky.Night;
+         Scenery.Set_Date (Clock_J2000);
+         Terrain.Night := Sky.Night;
+         Vector_Tiles.Night := Sky.Night;
+
+         declare
+            use Ada.Real_Time;
+            T0 : constant Time := Clock;
+            T1, T2 : Time;
+         begin
+            Terrain.Update (G.Lat, G.Lon, G.Alt);
+            T1 := Clock;
+            Vector_Tiles.Update (G.Lat, G.Lon, Real'Max (Plane.AGL, 0.0));
+            T2 := Clock;
+            Scenery.Update (G.Lat, G.Lon);
+            Update_Ms := (Float (To_Duration (T1 - T0)) * 1000.0, Float (To_Duration (T2 - T1)) * 1000.0,
+                          Float (To_Duration (Clock - T2)) * 1000.0);
+         end;
+
+         Viewport (0, 0, GLsizei (Width), GLsizei (Height));
+         Clear_Color (GLfloat (Frame.Fog_Color.X), GLfloat (Frame.Fog_Color.Y), GLfloat (Frame.Fog_Color.Z), 1.0);
+         Clear (GL_COLOR_BUFFER_BIT + GL_DEPTH_BUFFER_BIT);
+         Enable (GL_DEPTH_TEST);
+         Depth_Func (GL_LEQUAL);
+         Disable (GL_CULL_FACE);
+         Sky.Draw_Background (Transpose (Eye), Tan_Half, Aspect);
+
+         --  two depth ranges: far (800 m .. 400 km) then near (0.4 .. 800 m)
+         for Pass in 1 .. 2 loop
+            declare
+               Near : constant Float := (if Pass = 1 then 790.0 else (if View = Cockpit then 0.35 else 0.8));
+               Far  : constant Float := (if Pass = 1 then 400_000.0 else 800.0);
+            begin
+               Frame.VP := Perspective (Float (Fov * Deg), Float (Aspect), Near, Far) * Eye4;
+               Clear (GL_DEPTH_BUFFER_BIT);
+               Terrain.Draw;
+               Vector_Tiles.Draw;
+               Scenery.Draw;
+               if View /= Cockpit then
+                  Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
+               end if;
+               Scenery.Draw_Lights;
+               Vector_Tiles.Draw_Lights;
+               Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
+               if Pass = 2 then
+                  Precip.Draw (Wx, G.Lat, G.Lon, G.Alt, (Plane.V_NED.Y, Plane.V_NED.X, -Plane.V_NED.Z));
+               end if;
+            end;
+         end loop;
+      end;
+      HUD_Layer.Draw (Width, Height);
+      Capture.After_Render (Width, Height, Last_Dt);
+   end Render;
+
+   procedure Key (Keyval : Gdk.Types.Gdk_Key_Type; Pressed : Boolean) is
+      K : constant Gdk.Types.Gdk_Key_Type := Keyval;
+      function Is_Char (C : Character) return Boolean is
+        (K = Gdk.Types.Gdk_Key_Type (Character'Pos (C))
+         or else K = Gdk.Types.Gdk_Key_Type (Character'Pos (Ada.Characters.Handling.To_Upper (C))));
+   begin
+      if K = GDK_Up or K = GDK_KP_8 then K_Up := Pressed;
+      elsif K = GDK_Down or K = GDK_KP_2 then K_Down := Pressed;
+      elsif K = GDK_Left or K = GDK_KP_4 then K_Left := Pressed;
+      elsif K = GDK_Right or K = GDK_KP_6 then K_Right := Pressed;
+      elsif Is_Char ('z') or K = GDK_KP_0 then K_Rud_L := Pressed;
+      elsif Is_Char ('x') or K = GDK_KP_Enter then K_Rud_R := Pressed;
+      elsif K = GDK_Page_Up or Is_Char ('+') or K = GDK_KP_Add or Is_Char ('=') then K_Thr_Up := Pressed;
+      elsif K = GDK_Page_Down or Is_Char ('-') or K = GDK_KP_Subtract then K_Thr_Dn := Pressed;
+      elsif Is_Char ('b') or K = GDK_KP_Decimal then K_Brake := Pressed;
+      elsif K = GDK_Home then K_Trim_Up := Pressed;
+      elsif K = GDK_End then K_Trim_Dn := Pressed;
+      elsif Is_Char ('j') then K_Orb_L := Pressed;
+      elsif Is_Char ('l') then K_Orb_R := Pressed;
+      elsif Is_Char ('i') then K_Orb_U := Pressed;
+      elsif Is_Char ('k') then K_Orb_D := Pressed;
+      elsif Is_Char ('u') then K_Zoom_In := Pressed;
+      elsif Is_Char ('o') then K_Zoom_Out := Pressed;
+      elsif Is_Char ('q') or K = GDK_KP_7 then K_Look_L := Pressed;
+      elsif Is_Char ('e') or K = GDK_KP_9 then K_Look_R := Pressed;
+      elsif Pressed then
+         if K = Gdk.Types.Gdk_Key_Type (Character'Pos ('F')) then          --  Shift+F
+            Ctl.Flaps := Natural'Max (Ctl.Flaps - 1, 0);
+         elsif K = Gdk.Types.Gdk_Key_Type (Character'Pos ('f')) then
+            Ctl.Flaps := Natural'Min (Ctl.Flaps + 1, Aircraft.Current.Flap_Notches);
+         elsif Is_Char ('g') then
+            Toggle_Gear;
+         elsif Is_Char ('p') then
+            Ctl.Parking_Brake := not Ctl.Parking_Brake;
+         elsif Is_Char ('c') then
+            View := (if View = View_Kind'Last then View_Kind'First else View_Kind'Succ (View));
+         elsif Is_Char ('r') then
+            --  reset only on a second R within 3 seconds
+            if Reset_Armed > 0.0 then
+               Reset_Armed := 0.0;
+               Place_At_Start;
+               Flash ("Reset to the start position");
+            else
+               Reset_Armed := 3.0;
+               Flash ("Reset to the start?  Press R again to confirm");
+            end if;
+         elsif Is_Char ('h') or K = GDK_F1 then
+            Show_Help := not Show_Help;
+         elsif Is_Char ('w') then
+            Show_Taf := not Show_Taf;
+         elsif Is_Char ('v') then
+            Show_Panel := not Show_Panel;
+         elsif K = GDK_space then
+            Paused := not Paused;
+         elsif Is_Char ('[') then
+            Shift_Clock (-3600.0);
+         elsif Is_Char (']') then
+            Shift_Clock (3600.0);
+         elsif Is_Char ('m') then
+            Sound.Toggle_Mute;
+         elsif Is_Char ('s') or K = GDK_F12 or K = GDK_Print then
+            Capture.Request_Screenshot;
+         elsif K = GDK_F9 then
+            Capture.Toggle_Recording;
+         elsif Is_Char ('t') then
+            if Nav.Tune_ILS_Ahead (Plane) then
+               Flash ("NAV1: " & Nav.Label (Nav.NAV1));
+            else
+               Flash ("No ILS runway ahead within 30 nm");
+            end if;
+         elsif Is_Char ('n') then
+            Map_Range_NM := (if Map_Range_NM = 0.0 then 5.0 elsif Map_Range_NM = 5.0 then 15.0
+                             elsif Map_Range_NM = 15.0 then 40.0 else 0.0);
+         elsif Is_Char (',') then
+            Nav.OBS := Real (Integer (Nav.OBS - 1.0 + 360.0) mod 360);
+         elsif Is_Char ('.') then
+            Nav.OBS := Real (Integer (Nav.OBS + 1.0) mod 360);
+         elsif K = GDK_Insert or K = GDK_KP_Insert then
+            Toggle_Gear;
+         elsif K = GDK_Delete or K = GDK_KP_Delete then
+            Ctl.Speedbrake := not Ctl.Speedbrake;
+         elsif Is_Char ('1') then
+            Sim_Rate := 1.0;
+         elsif Is_Char ('2') then
+            Sim_Rate := 2.0;
+         elsif Is_Char ('4') then
+            Sim_Rate := 4.0;
+         end if;
+      end if;
+   end Key;
+
+   procedure Shutdown is
+   begin
+      Capture.Shutdown;
+      Sound.Stop;
+      Terrain.Shutdown;
+      Vector_Tiles.Shutdown;
+      Weather.Shutdown;
+   end Shutdown;
+end Sim;
