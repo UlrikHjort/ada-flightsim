@@ -1078,8 +1078,33 @@ package body Menus is
    procedure M_Speedbrake (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
-      Sim.Ctl.Speedbrake := not Sim.Ctl.Speedbrake;
+      Sim.Cycle_Spoilers;
    end M_Speedbrake;
+   procedure M_Reversers (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.Toggle_Reversers;
+   end M_Reversers;
+   procedure M_Autobrake (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.Cycle_Autobrake;
+   end M_Autobrake;
+   procedure M_AP (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.AP_Toggle;
+   end M_AP;
+   procedure M_AT (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.AT_Toggle;
+   end M_AT;
+   procedure M_APP (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.AP_Approach;
+   end M_APP;
 
    --  "name" line of an aircraft file
    function Aircraft_Name (Path : String) return String is
@@ -1197,7 +1222,9 @@ package body Menus is
       end;
       Separator (M);
       Item (M, "_Gear up/down   (G)", M_Gear'Access);
-      Item (M, "_Speed brake   (Del)", M_Speedbrake'Access);
+      Item (M, "_Speed brake / spoilers   (Del)", M_Speedbrake'Access);
+      Item (M, "Thrust _reversers   (Backspace)", M_Reversers'Access);
+      Item (M, "_Autobrake off / lo / med / max   (/)", M_Autobrake'Access);
 
       M := Add_Menu ("_Environment");
       Item (M, "_Date and time...", M_Time'Access);
@@ -1218,6 +1245,10 @@ package body Menus is
       Item (M, "_Radios (NAV1, ADF)...", M_Radios'Access);
       Item (M, "_Tune ILS for the runway ahead   (T)", M_Tune_ILS'Access);
       Item (M, "_Moving map on/off   (N cycles range)", M_Map'Access);
+      Separator (M);
+      Item (M, "_Autopilot on/off   (A)", M_AP'Access);
+      Item (M, "Auto_throttle on/off   (Y)", M_AT'Access);
+      Item (M, "Approach: follow the ILS / VOR   (D)", M_APP'Access);
 
       M := Add_Menu ("_Controls");
       Item (M, "_Joystick calibration...", M_Joystick'Access);

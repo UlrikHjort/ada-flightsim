@@ -32,7 +32,7 @@ with Weather;
 package Aircraft is
 
    type Engine_Kind is (Piston, Jet, Turboshaft);   --  turboshaft: helicopter (rotor model)
-   type Panel_Kind is (Six_Pack, Hud);
+   type Panel_Kind is (Six_Pack, Hud, Glass);   --  glass: PFD, ND and engine display (airliners)
 
    type Contact is record
       P      : Vec3 := Zero3;     --  body position relative to CG
@@ -45,6 +45,8 @@ package Aircraft is
    end record;
    Max_Contacts : constant := 16;
    type Contact_Array is array (1 .. Max_Contacts) of Contact;
+
+   type Detent_Array is array (0 .. 10) of Real;
 
    --  Everything that describes one aircraft type
    type Model is record
@@ -89,6 +91,18 @@ package Aircraft is
       Drag_Fwd, Drag_Side, Drag_Vert : Real := 0.0;   --  equivalent flat-plate areas, m^2
       Flapback : Real := 0.0;                   --  disc tilt back per m/s of forward speed (rad)
       SAS      : Real := 0.0;                   --  0 = raw rotor, 1 = attitude / yaw-rate command
+      --  airliner systems
+      Engines   : Positive := 1;                --  for the engine display (thrust figures are totals)
+      Detents   : Detent_Array := (others => 0.0);   --  flap angle per notch (deg); all 0 = evenly spaced
+      Slat_Alpha : Real := 0.0;                 --  stall angle gained with slats out (any flap notch), deg
+      Ground_Spoilers : Boolean := False;       --  spoilers deploy on touchdown when armed
+      CL_Spoiler : Real := 0.0;                 --  lift change at full spoilers (negative)
+      Reverse_Frac : Real := 0.0;               --  reverse thrust as a fraction of forward thrust
+      Autobrake : Boolean := False;
+      AP_Pitch, AP_Roll : Real := 1.0;          --  autopilot gain scales (stick per degree)
+      Yaw_Damper : Real := 0.0;                 --  rudder per rad/s of yaw-rate change (0 = none)
+      Flap_Curve : Real := 1.0;                 --  flap lift ~ fraction ** curve (Fowler flaps: < 1)
+      Thrust_Mach : Real := 0.15;               --  jet thrust change per Mach (high-bypass fans lose thrust)
    end record;
 
    Current : Model;
@@ -106,6 +120,9 @@ package Aircraft is
       Parking_Brake : Boolean := True;
       Flaps    : Natural := 0;  --  notch 0 .. Current.Flap_Notches
       Gear_Down  : Boolean := True;
+      Spoiler_Arm : Boolean := False;     --  ground spoilers armed (airliners)
+      Reversers  : Boolean := False;      --  thrust reversers (on the ground)
+      Autobrake  : Natural := 0;          --  0 off, 1 low, 2 medium, 3 max
       Speedbrake : Boolean := False;
    end record;
 
@@ -117,7 +134,9 @@ package Aircraft is
       Omega    : Vec3 := Zero3;       --  body rates p, q, r (rad/s)
       Flap_Deg : Real := 0.0;         --  actual flap angle (moves slowly)
       Gear_Pos : Real := 1.0;         --  0 up .. 1 down
-      Speedbrake_Pos : Real := 0.0;
+      Speedbrake_Pos : Real := 0.0;       --  speed brake / spoilers 0 .. 1
+      Reverser_Pos   : Real := 0.0;
+      Yaw_Rate_Lp    : Real := 0.0;       --  yaw damper washout filter
       N1       : Real := 0.0;         --  jet spool 0 .. 1
       Fbw_Int  : Real := 0.0;         --  FBW pitch integrator
       Afterburner : Boolean := False;
@@ -147,6 +166,9 @@ package Aircraft is
 
    --  Advance the simulation by Dt seconds (internally sub-stepped)
    procedure Step (S : in out State; C : Controls; W : Weather.Conditions; Dt : Real);
+
+   --  flap angle (deg) for a notch of the current aircraft
+   function Flap_Angle (Notch : Natural) return Real;
 
    function Gear_Height return Real is (Current.Gear_Height);
 

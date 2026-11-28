@@ -162,6 +162,32 @@ package body Aircraft is
                   elsif K = "fuselage_drag" then M.Drag_Fwd := Num; M.Drag_Side := Num; M.Drag_Vert := Num;
                   elsif K = "flapback" then M.Flapback := Num;
                   elsif K = "sas" then M.SAS := Num;
+                  elsif K = "engines" then M.Engines := Positive'Value (Word);
+                  elsif K = "flap_detents" then
+                     --  angle per notch after 0: "flap_detents 1 2 5 10 15 25 30 40"
+                     declare
+                        N : Natural := 0;
+                     begin
+                        while N < 10 loop
+                           declare
+                              W : constant String := Word;
+                           begin
+                              exit when W = "" or else W (W'First) = '#';
+                              N := N + 1;
+                              M.Detents (N) := Real'Value (W);
+                           end;
+                        end loop;
+                        M.Flap_Notches := N;
+                        M.Flap_Max := M.Detents (N);
+                     end;
+                  elsif K = "slats" then M.Slat_Alpha := Num;
+                  elsif K = "autopilot" then M.AP_Pitch := Num; M.AP_Roll := Num;
+                  elsif K = "jet_mach" then M.Thrust_Mach := Num;
+                  elsif K = "flap_curve" then M.Flap_Curve := Num;
+                  elsif K = "yaw_damper" then M.Yaw_Damper := Num;
+                  elsif K = "ground_spoilers" then M.Ground_Spoilers := True; M.CL_Spoiler := Num;
+                  elsif K = "reversers" then M.Reverse_Frac := Num;
+                  elsif K = "autobrake" then M.Autobrake := Flag;
                   elsif K = "air_start" then M.Air_Start_Kt := Num; M.Air_Start_Throttle := Num;
                   else
                      Put_Line (Path & ":" & Line_No'Image & ": unknown key " & K);
@@ -352,14 +378,16 @@ package body Aircraft is
          Ph    : constant Real := S.Omega.X * M.B_W / (2.0 * Va);
          Qh    : constant Real := S.Omega.Y * M.C_W / (2.0 * Va);
          Rh    : constant Real := S.Omega.Z * M.B_W / (2.0 * Va);
-         A_Stall : constant Real := (M.Alpha_Stall - 2.0 * Flap_Frac) * Deg;
+         A_Stall : constant Real :=
+           (M.Alpha_Stall - 2.0 * Flap_Frac + M.Slat_Alpha * Clamp (S.Flap_Deg / 0.5, 0.0, 1.0)) * Deg;
          Sigma : constant Real := 1.0 / (1.0 + Exp (-(abs Alpha - A_Stall) / 0.025));
          --  supersonic: lift slope falls, aerodynamic centre moves aft (more pitch stability)
          Mach_CL : constant Real := (if M.Mach_Effects then 1.0 - 0.35 * Smooth (1.0, 2.0, Mach) else 1.0);
          Mach_Cm : constant Real := (if M.Mach_Effects then 1.0 + 2.0 * Smooth (0.9, 1.4, Mach) else 1.0);
          CD_Wave : constant Real :=
            (if M.Mach_Effects then 0.028 * Smooth (0.85, 1.05, Mach) - 0.006 * Smooth (1.2, 2.0, Mach) else 0.0);
-         CL_Lin : constant Real := (M.CL0 + M.CL_A * Alpha) * Mach_CL + M.CL_Flap * Flap_Frac;
+         CL_Lin : constant Real := (M.CL0 + M.CL_A * Alpha) * Mach_CL
+           + M.CL_Flap * (if Flap_Frac > 0.0 then Flap_Frac ** M.Flap_Curve else 0.0);
          CL_Fp  : constant Real := 1.8 * Sin (Alpha) * Cos (Alpha);
          Ca    : constant Real := Cos (Alpha);
          Sa    : constant Real := Sin (Alpha);
@@ -404,6 +432,11 @@ package body Aircraft is
             Elev := Clamp (C.Elevator + C.Trim, -1.0, 1.0);
             Ail := C.Aileron;
             Rud := C.Rudder;
+            if M.Yaw_Damper > 0.0 and then not S.On_Ground then
+               --  yaw damper: oppose changes of the yaw rate (washout, so steady turns are left alone)
+               S.Yaw_Rate_Lp := S.Yaw_Rate_Lp + (S.Omega.Z - S.Yaw_Rate_Lp) * Clamp (Dt / 3.0, 0.0, 1.0);
+               Rud := Clamp (Rud - M.Yaw_Damper * (S.Omega.Z - S.Yaw_Rate_Lp), -1.0, 1.0);
+            end if;
             if M.FBW then
                S.Fbw_Int := Clamp (C.Trim, -1.0, 1.0);
             end if;
@@ -426,16 +459,19 @@ package body Aircraft is
                declare
                   Target : constant Real := Clamp (C.Throttle / 0.95, 0.0, 1.0);
                   Dens   : constant Real := (Rho / 1.225) ** 0.8;
-                  AB_On  : constant Boolean := C.Throttle > 0.955 and then S.N1 > 0.97;
+                  AB_On  : constant Boolean :=
+                    M.Thrust_AB > M.Thrust_Mil and then C.Throttle > 0.955 and then S.N1 > 0.97;
                begin
                   S.N1 := S.N1 + (Target - S.N1) * Clamp (Dt / M.Spool_Time, 0.0, 1.0);
                   Thrust := (M.Thrust_Idle + (M.Thrust_Mil - M.Thrust_Idle) * S.N1 ** 2) * Dens
-                    * (1.0 + 0.15 * Mach);
+                    * Real'Max (0.3, 1.0 + M.Thrust_Mach * Mach);
                   if AB_On then
                      Thrust := Thrust + (M.Thrust_AB - M.Thrust_Mil) * Dens * (1.0 + 0.7 * Mach)
                        * Clamp ((C.Throttle - 0.955) / 0.045, 0.3, 1.0);
                   end if;
                   S.Afterburner := AB_On;
+                  --  reversers: the fan air goes forward (most effective at high N1)
+                  Thrust := Thrust * (1.0 - S.Reverser_Pos * (1.0 + M.Reverse_Frac));
                   S.RPM := 60.0 + 40.0 * S.N1;     --  shown as % N1
                end;
             when Turboshaft =>
@@ -444,7 +480,8 @@ package body Aircraft is
          S.Thrust := Thrust;
 
          declare
-            CL : constant Real := (1.0 - Sigma) * CL_Lin + Sigma * CL_Fp + M.CL_Q * Qh + M.CL_Elev * Elev;
+            CL : constant Real := (1.0 - Sigma) * CL_Lin + Sigma * CL_Fp + M.CL_Q * Qh + M.CL_Elev * Elev
+              + M.CL_Spoiler * S.Speedbrake_Pos;
             CD : constant Real := M.CD0 + CD_Wave + M.CD_Flap * Flap_Frac + M.CD_Gear * S.Gear_Pos
               + M.CD_Speedbrake * S.Speedbrake_Pos
               + M.K_Ind * CL_Lin * CL_Lin * (1.0 - Sigma) + Sigma * 1.5 * Sa ** 2 + 0.17 * Beta * Beta;
@@ -504,8 +541,12 @@ package body Aircraft is
                      Sd    : constant Vec3 := (-Sin (Hdg), Cos (Hdg), 0.0);
                      V_Lon : constant Real := Dot (V_P, Fw);
                      V_Lat : constant Real := Dot (V_P, Sd);
+                     --  autobrake after touchdown with the thrust at idle
+                     Auto  : constant Real :=
+                       (if M.Autobrake and then C.Autobrake > 0 and then C.Throttle < 0.15 and then S.TAS > 8.0
+                        then (case C.Autobrake is when 1 => 0.3, when 2 => 0.55, when others => 1.0) else 0.0);
                      Brk   : constant Real :=
-                       (if K.Brake and Wheel then Real'Max (C.Brake, (if C.Parking_Brake then 1.0 else 0.0))
+                       (if K.Brake and Wheel then Real'Max (Real'Max (C.Brake, Auto), (if C.Parking_Brake then 1.0 else 0.0))
                         else 0.0);
                      Mu_L  : constant Real := (if Wheel then 0.02 + 0.65 * Brk elsif K.Skid then 0.55 else 0.45);
                      F_Lon : constant Real := -N * Mu_L * Tanh (V_Lon / 0.15);
@@ -576,9 +617,14 @@ package body Aircraft is
       H  : constant Real := 1.0 / 800.0;
       N  : constant Positive := Positive'Max (1, Integer (Real'Min (Dt, 0.1) / H));
       Hs : constant Real := Real'Min (Dt, 0.1) / Real (N);
-      Target_Flap : constant Real :=
-        (if M.Flap_Notches = 0 then 0.0
-         else Real (Natural'Min (C.Flaps, M.Flap_Notches)) * M.Flap_Max / Real (M.Flap_Notches));
+      Target_Flap : constant Real := Flap_Angle (C.Flaps);
+      --  spoilers: flight detent half out; on the ground (armed or flight detent, thrust at idle) all out
+      Ground_Spoil : constant Boolean :=
+        M.Ground_Spoilers and then S.On_Ground and then (C.Spoiler_Arm or C.Speedbrake) and then C.Throttle < 0.15;
+      Target_Spoil : constant Real :=
+        (if not M.Has_Speedbrake then 0.0 elsif Ground_Spoil then 1.0
+         elsif C.Speedbrake then (if M.Ground_Spoilers then 0.5 else 1.0) else 0.0);
+      Target_Rev : constant Real := (if C.Reversers and then S.On_Ground and then M.Reverse_Frac > 0.0 then 1.0 else 0.0);
       Target_Gear : constant Real := (if not M.Retract or else C.Gear_Down then 1.0 else 0.0);
    begin
       if S.Crashed then
@@ -592,8 +638,8 @@ package body Aircraft is
          if not (S.On_Ground and Target_Gear < S.Gear_Pos) then
             S.Gear_Pos := S.Gear_Pos + Clamp (Target_Gear - S.Gear_Pos, -Hs / M.Gear_Time, Hs / M.Gear_Time);
          end if;
-         S.Speedbrake_Pos := S.Speedbrake_Pos
-           + Clamp ((if C.Speedbrake and M.Has_Speedbrake then 1.0 else 0.0) - S.Speedbrake_Pos, -Hs, Hs);
+         S.Speedbrake_Pos := S.Speedbrake_Pos + Clamp (Target_Spoil - S.Speedbrake_Pos, -Hs, 1.5 * Hs);
+         S.Reverser_Pos := S.Reverser_Pos + Clamp (Target_Rev - S.Reverser_Pos, -0.5 * Hs, 0.5 * Hs);
          Sub_Step (S, C, W, Hs);
          S.Time := S.Time + Hs;
          exit when S.Crashed;
@@ -613,6 +659,19 @@ package body Aircraft is
       S.VS_Fpm := -S.V_NED.Z / 0.3048 * 60.0;
    end Step;
 
+   function Flap_Angle (Notch : Natural) return Real is
+      M : Model renames Current;
+      N : constant Natural := Natural'Min (Notch, M.Flap_Notches);
+   begin
+      if M.Flap_Notches = 0 then
+         return 0.0;
+      elsif M.Detents (M.Flap_Notches) > 0.0 then
+         return M.Detents (N);
+      end if;
+      return Real (N) * M.Flap_Max / Real (M.Flap_Notches);
+   end Flap_Angle;
+
 begin
    Ada.Numerics.Float_Random.Reset (Gen, 4711);
+
 end Aircraft;

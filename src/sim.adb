@@ -50,6 +50,7 @@ with Joystick;
 with Sound;
 with Capture;
 with Traffic;
+with Autopilot;
 with Movers;
 with Sea_Life;
 with Activity;
@@ -71,6 +72,7 @@ package body Sim is
    K_Look_L, K_Look_R : Boolean := False;
    Key_Elev, Key_Ail, Key_Rud : Real := 0.0;   --  keyboard contributions
    Prev_Joy_Thr : Real := -1.0;
+   Pilot_Stick  : Real := 0.0;      --  the pilot's own stick deflection (for autopilot disconnect)
    Look_Yaw, Look_Pitch : Real := 0.0;         --  cockpit head direction, deg
    Last_Dt    : Real := 0.0;
    Clock_Real   : Boolean := True;   --  follow the computer clock (plus Clock_Offset)
@@ -134,6 +136,8 @@ package body Sim is
          H := Start_Elev;
       end if;
       Aircraft.Reset (Plane, Start_Lat, Start_Lon, H, Start_Hdg);
+      Autopilot.Disengage;
+      Autopilot.AT_Engaged := False;
       Ctl := (others => <>);
       Ctl.Parking_Brake := True;
       Prev_Joy_Thr := -1.0;
@@ -274,6 +278,8 @@ package body Sim is
    begin
       Aircraft.Load_Model (To_String (Cfg.Data_Dir) & "/aircraft/" & Id & ".acf");
       Cfg.Aircraft_Id := To_Unbounded_String (Id);
+      Autopilot.Disengage;
+      Autopilot.AT_Engaged := False;
       if Plane.Crashed then
          Place_At_Start;
       elsif Height_Above_Ground < 10.0 then
@@ -434,6 +440,11 @@ package body Sim is
       Ctl.Aileron := Clamp (Key_Ail + Joystick.Roll, -1.0, 1.0);
       Ctl.Rudder := Clamp (Key_Rud + Joystick.Yaw, -1.0, 1.0);
 
+      Pilot_Stick := Real'Max (abs Ctl.Elevator, abs Ctl.Aileron);
+      if (K_Thr_Up or K_Thr_Dn) and then Autopilot.AT_Engaged then
+         Autopilot.AT_Engaged := False;
+         Flash ("Autothrottle off");
+      end if;
       if K_Thr_Up then
          Ctl.Throttle := Clamp (Ctl.Throttle + 0.5 * Dt, 0.0, 1.0);
       elsif K_Thr_Dn then
@@ -445,6 +456,10 @@ package body Sim is
             T : constant Real := Joystick.Throttle;
          begin
             if Prev_Joy_Thr < 0.0 or else abs (T - Prev_Joy_Thr) > 0.004 then
+               if Prev_Joy_Thr >= 0.0 and then Autopilot.AT_Engaged and then abs (T - Prev_Joy_Thr) > 0.03 then
+                  Autopilot.AT_Engaged := False;
+                  Flash ("Autothrottle off");
+               end if;
                Ctl.Throttle := T;
                Prev_Joy_Thr := T;
             end if;
@@ -518,6 +533,20 @@ package body Sim is
 
       Wx := Weather.Current;
       Update_Controls (Dt);
+      if not Loading and then not Paused and then Dialogs_Open = 0 then
+         Autopilot.Update (Plane, Ctl, Pilot_Stick, Dt * Sim_Rate);
+      end if;
+      if Ctl.Reversers and then Plane.On_Ground and then Plane.GS_Kt < 25.0 then
+         Ctl.Reversers := False;
+         Flash ("Reversers stowed");
+      end if;
+      declare
+         M : constant String := Autopilot.Take_Message;
+      begin
+         if M /= "" then
+            Flash (M);
+         end if;
+      end;
 
       if Loading then
          Load_Time := Load_Time + Dt;
@@ -527,6 +556,14 @@ package body Sim is
          then
             Loading := False;
             Place_At_Start;
+            if Cfg.Start_AP and then Cfg.Air_Ft > 0.0 then
+               Aircraft.Step (Plane, Ctl, Wx, 0.001);
+               AP_Toggle;
+               AT_Toggle;
+               if Nav."/=" (Nav.NAV1.Kind, Nav.None) then
+                  AP_Approach;
+               end if;
+            end if;
             if Shot_Mode then
                --  one tiny step fills the derived values (airspeed, AGL ...) the instruments show
                Aircraft.Step (Plane, Ctl, Wx, 0.001);
@@ -784,6 +821,74 @@ package body Sim is
       Capture.After_Render (Width, Height, Last_Dt);
    end Render;
 
+   procedure AP_Message (Err, Ok : String) is
+   begin
+      if Err /= "" then
+         Flash (Err);
+      elsif Ok /= "" then
+         Flash (Ok);
+      end if;
+   end AP_Message;
+
+   --  speed brake lever: airliners OFF -> ARMED (ground spoilers) -> FLIGHT -> OFF; others on/off
+   procedure Cycle_Spoilers is
+      M : Aircraft.Model renames Aircraft.Current;
+   begin
+      if not M.Has_Speedbrake then
+         Flash ("No speed brake on this aircraft");
+      elsif M.Ground_Spoilers then
+         if Ctl.Speedbrake then
+            Ctl.Speedbrake := False;
+            Ctl.Spoiler_Arm := False;
+            Flash ("Speed brake down");
+         elsif Ctl.Spoiler_Arm then
+            Ctl.Speedbrake := True;
+            Flash ("Speed brake: flight detent");
+         else
+            Ctl.Spoiler_Arm := True;
+            Flash ("Spoilers armed for landing");
+         end if;
+      else
+         Ctl.Speedbrake := not Ctl.Speedbrake;
+      end if;
+   end Cycle_Spoilers;
+
+   procedure Toggle_Reversers is
+   begin
+      if Aircraft.Current.Reverse_Frac <= 0.0 then
+         Flash ("No thrust reversers on this aircraft");
+      else
+         Ctl.Reversers := not Ctl.Reversers;
+         Flash (if Ctl.Reversers then "Reversers: deploy on the ground" else "Reversers stowed");
+      end if;
+   end Toggle_Reversers;
+
+   procedure Cycle_Autobrake is
+      Names : constant array (0 .. 3) of String (1 .. 3) := ("OFF", "LO ", "MED", "MAX");
+   begin
+      if not Aircraft.Current.Autobrake then
+         Flash ("No autobrake on this aircraft");
+      else
+         Ctl.Autobrake := (Ctl.Autobrake + 1) mod 4;
+         Flash ("Autobrake " & Names (Ctl.Autobrake));
+      end if;
+   end Cycle_Autobrake;
+
+   procedure AP_Toggle is
+   begin
+      AP_Message (Autopilot.Toggle (Plane), (if Autopilot.Engaged then "Autopilot on" else ""));
+   end AP_Toggle;
+
+   procedure AT_Toggle is
+   begin
+      AP_Message (Autopilot.Toggle_AT (Plane), (if Autopilot.AT_Engaged then "Autothrottle on" else "Autothrottle off"));
+   end AT_Toggle;
+
+   procedure AP_Approach is
+   begin
+      AP_Message (Autopilot.Arm_Approach (Plane), "Approach armed: " & Nav.Label (Nav.NAV1));
+   end AP_Approach;
+
    procedure Key (Keyval : Gdk.Types.Gdk_Key_Type; Pressed : Boolean) is
       K : constant Gdk.Types.Gdk_Key_Type := Keyval;
       function Is_Char (C : Character) return Boolean is
@@ -864,7 +969,33 @@ package body Sim is
          elsif K = GDK_Insert or K = GDK_KP_Insert then
             Toggle_Gear;
          elsif K = GDK_Delete or K = GDK_KP_Delete then
-            Ctl.Speedbrake := not Ctl.Speedbrake;
+            Cycle_Spoilers;
+         elsif K = GDK_BackSpace then
+            Toggle_Reversers;
+         elsif Is_Char ('/') then
+            Cycle_Autobrake;
+         elsif Is_Char ('a') then
+            AP_Toggle;
+         elsif Is_Char ('y') then
+            AT_Toggle;
+         elsif Is_Char ('d') then
+            AP_Approach;
+         elsif K = GDK_F5 then
+            Autopilot.Bump_Heading (-1.0);
+         elsif K = GDK_F6 then
+            Autopilot.Bump_Heading (1.0);
+         elsif K = GDK_F7 then
+            Autopilot.Bump_Altitude (-100.0);
+         elsif K = GDK_F8 then
+            Autopilot.Bump_Altitude (100.0);
+         elsif Is_Char ('9') then
+            Autopilot.Bump_VS (-100.0);
+         elsif Is_Char ('0') then
+            Autopilot.Bump_VS (100.0);
+         elsif K = GDK_F2 then
+            Autopilot.Bump_Speed (-1.0);
+         elsif K = GDK_F3 then
+            Autopilot.Bump_Speed (1.0);
          elsif Is_Char ('1') then
             Sim_Rate := 1.0;
          elsif Is_Char ('2') then

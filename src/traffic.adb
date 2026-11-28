@@ -280,7 +280,11 @@ package body Traffic is
       Biz_Types   : constant String := "C25 C50 C51 C52 C55 C56 C65 C68 C70 C75 GLF GLEX GL5 GL6 GL7 FA5 FA7 FA8 F2TH F900 "
         & "LJ PC24 E50 E55 HDJT CL30 CL35 CL60 H25 PRM1 BE40";
    begin
-      if C = "A7" or else Any (Heli_Types) then
+      if Any ("B74") then
+         return Jumbo;
+      elsif Any ("MD8 MD9 B712 B722 B727 CRJ F100 F70 F28 DC9 GLF4 GLF5 E50") then
+         return (if Any ("CRJ GLF E50") then Business_Jet else Rear_Jet);
+      elsif C = "A7" or else Any (Heli_Types) then
          return Helicopter;
       elsif C = "A6" or else Any (Fighter_Types) then
          return Fighter;

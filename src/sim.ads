@@ -48,6 +48,7 @@ package Sim is
       No_Sound   : Boolean := False;
       No_OSM     : Boolean := False;
       Tune_ILS   : Boolean := False;            --  tune NAV1 to the ILS ahead at start
+      Start_AP   : Boolean := False;            --  airborne starts: autopilot on (and approach armed with --ils)
       Map_NM     : Real := 0.0;            --  disable worldwide OSM vector-tile scenery
       Aircraft_Id : Unbounded_String := To_Unbounded_String ("c172");   --  data/aircraft/<id>.acf
       Use_Pos    : Boolean := False;               --  start at Pos_* instead of a runway
@@ -91,6 +92,12 @@ package Sim is
    function Relocate (Airport, Runway : String; Air_Ft : Real) return String;
    procedure Reset_Aircraft;
    procedure Toggle_Gear;
+   procedure Cycle_Spoilers;      --  airliners: off -> armed -> flight detent
+   procedure Toggle_Reversers;
+   procedure Cycle_Autobrake;
+   procedure AP_Toggle;
+   procedure AT_Toggle;
+   procedure AP_Approach;
 
    --  Switch aircraft type (data/aircraft/<Id>.acf); "" on success, else an error
    function Set_Aircraft (Id : String) return String;

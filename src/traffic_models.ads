@@ -31,7 +31,7 @@ with Math3D; use Math3D;
 
 package Traffic_Models is
 
-   type Kind is (Light_Single, Business_Jet, Narrow_Body, Wide_Body, Fighter, Helicopter);
+   type Kind is (Light_Single, Business_Jet, Narrow_Body, Rear_Jet, Wide_Body, Jumbo, Fighter, Helicopter);
 
    procedure Init_GL;
 

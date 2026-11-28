@@ -85,7 +85,7 @@ package body Traffic_Models is
    --  Airliner-style jet.  L length, R fuselage radius, Span, Er engine radius,
    --  Rear: engines on the rear fuselage with a T-tail (business jets), else under the wings.
    procedure Build_Jet (M : in out Part_Meshes; L, R, Span, Er, Gear_H : Real; Rear : Boolean;
-                        Four_Engines : Boolean := False) is
+                        Four_Engines : Boolean := False; Hump : Boolean := False) is
       B : Builder;
       Half : constant Real := Span / 2.0;
       Sweep : constant Real := (if Rear then 0.30 else 0.47);       --  tan of the sweep angle
@@ -102,6 +102,14 @@ package body Traffic_Models is
                 (0.45 * L, 0.92 * R, 0.92 * R, 0.0), (0.40 * L, R, R, 0.0), (-0.24 * L, R, R, 0.0),
                 (-0.38 * L, 0.68 * R, 0.75 * R, -0.3 * R), (-0.49 * L, 0.15 * R, 0.25 * R, -0.75 * R)),
             White, 14);
+      if Hump then
+         --  upper deck: a second, shorter body on top of the front fuselage
+         Loft (B, ((0.47 * L, 0.10 * R, 0.08 * R, -0.55 * R), (0.43 * L, 0.55 * R, 0.45 * R, -0.75 * R),
+                   (0.36 * L, 0.62 * R, 0.55 * R, -0.80 * R), (0.16 * L, 0.62 * R, 0.55 * R, -0.80 * R),
+                   (0.08 * L, 0.20 * R, 0.25 * R, -0.85 * R)), White, 12);
+         Box (B, (0.44 * L, 0.0, -1.1 * R), (0.010 * L, 0.45 * R, 0.10 * R), Dark);
+         Box (B, (0.27 * L, 0.0, -1.0 * R), (0.10 * L, 0.63 * R, 0.06 * R), Dark);
+      end if;
       Box (B, (0.462 * L, 0.0, -0.42 * R), (0.012 * L, 0.62 * R, 0.17 * R), Dark);          --  cockpit windows
       Box (B, (0.06 * L, 0.0, -0.28 * R), (0.31 * L, 1.004 * R, 0.07 * R), Dark);            --  cabin windows
       Box (B, (0.06 * L, 0.0, 0.12 * R), (0.33 * L, 1.006 * R, 0.07 * R), Tint);            --  cheat line
@@ -255,18 +263,21 @@ package body Traffic_Models is
       Build_Jet (Models (Narrow_Body), L => 37.6, R => 1.98, Span => 34.1, Er => 1.0, Gear_H => 3.3, Rear => False);
       Build_Jet (Models (Wide_Body), L => 63.7, R => 2.95, Span => 60.9, Er => 1.55, Gear_H => 4.9, Rear => False);
       Build_Jet (Models (Business_Jet), L => 20.0, R => 1.05, Span => 19.0, Er => 0.55, Gear_H => 1.75, Rear => True);
+      Build_Jet (Models (Rear_Jet), L => 45.1, R => 1.67, Span => 32.9, Er => 0.85, Gear_H => 2.9, Rear => True);
+      Build_Jet (Models (Jumbo), L => 70.7, R => 3.2, Span => 64.4, Er => 1.4, Gear_H => 5.1, Rear => False,
+                 Four_Engines => True, Hump => True);
       Build_Helicopter (Models (Helicopter));
    end Init_GL;
 
    function Gear_Height (K : Kind) return Real is
      (case K is
-         when Light_Single => 1.15, when Business_Jet => 1.75, when Narrow_Body => 3.3,
-         when Wide_Body => 4.9, when Fighter => 2.05, when Helicopter => 1.3);
+         when Light_Single => 1.15, when Business_Jet => 1.75, when Narrow_Body => 3.3, when Rear_Jet => 2.9,
+         when Wide_Body => 4.9, when Jumbo => 5.1, when Fighter => 2.05, when Helicopter => 1.3);
 
    function Length (K : Kind) return Real is
      (case K is
-         when Light_Single => 8.3, when Business_Jet => 20.0, when Narrow_Body => 37.6,
-         when Wide_Body => 63.7, when Fighter => 15.0, when Helicopter => 12.0);
+         when Light_Single => 8.3, when Business_Jet => 20.0, when Narrow_Body => 37.6, when Rear_Jet => 45.1,
+         when Wide_Body => 63.7, when Jumbo => 70.7, when Fighter => 15.0, when Helicopter => 12.0);
 
    procedure Draw (K : Kind; Pos : Vec3; Rot : Mat3; Tint : Vec3; Gear_Down : Boolean; Rotor_Angle : Real) is
       Parts : Part_Meshes renames Models (K);

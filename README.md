@@ -15,8 +15,9 @@ open data, anywhere on Earth:
 * live air traffic: the real aircraft flying around you right now, from open ADS-B data
 * city lights at night
 
-Three aircraft are included: a Cessna 172, an F-16 and a light helicopter.
-Aircraft are data files.
+Six aircraft are included: a Cessna 172, an F-16, a light helicopter and three
+airliners in the 737-800, MD-82 and 747-400 classes with a glass cockpit and an
+autopilot. Aircraft are data files.
 The Øresund Bridge has a hand-tuned model. In Advent its pylon tops light up like
 advent candles, one more each Sunday, all four until 1 January. They burn from 15:00 to
 08:00 (follows the simulated date and time: Environment → Date and time).
@@ -56,7 +57,8 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--airport ICAO`, `--runway 04L` | start airport and runway (default: the runway most into the wind) |
-| `--aircraft c172\|f16\|heli` | file in `data/aircraft/` |
+| `--aircraft c172\|f16\|heli\|b737\|md82\|b747` | file in `data/aircraft/` |
+| `--ap` | airborne starts: autopilot and autothrottle on (with `--ils` also the approach) |
 | `--air FEET` | start airborne before the runway |
 | `--pos LAT,LON[,HDG]` | start anywhere |
 | `--view cockpit\|chase\|orbit` | starting view |
@@ -185,8 +187,14 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | PgUp/PgDn, + / - | throttle |
 | Home / End | elevator trim |
 | F / Shift+F | flaps down / up |
-| G (or Ins) | landing gear up / down (F-16) |
-| Del | speed brake (F-16) |
+| G (or Ins) | landing gear up / down |
+| Del | speed brake; airliners: spoilers off → armed → flight detent |
+| Backspace | thrust reversers (on the ground) |
+| / | autobrake off / low / medium / max |
+| A, Y | autopilot, autothrottle on / off |
+| D | approach: follow the ILS (localizer, then glide slope) or VOR course |
+| F5 / F6, F7 / F8 | autopilot heading -/+ 1°, altitude -/+ 100 ft |
+| 9 / 0, F2 / F3 | autopilot vertical speed -/+ 100 fpm, speed -/+ 1 kt |
 | B (hold), P | wheel brakes, parking brake |
 | C | view: cockpit, chase, orbit (J L I K U O moves the orbit camera) |
 | Q / E | look left / right (cockpit) |
@@ -221,6 +229,32 @@ survivable when gentle. The HUD shows:
 * Mach, g, peak g, AoA
 * ILS bars and DME
 * AB, gear and speed-brake status
+
+**Airliners** (737-800, MD-82 and 747-400 classes).
+* Glass cockpit:
+  * PFD: attitude, speed and altitude tapes with the autopilot bugs, vertical
+    speed, heading, ILS diamonds and radio altitude.
+  * ND: the moving map.
+  * Engine and system display: N1 per engine, flaps, gear, spoilers, autobrake.
+* Flap detents with slats.
+* Spoilers: in the flight detent, or armed so they deploy on touchdown.
+* Thrust reversers, autobrake and a yaw damper.
+* They are named "class" and painted in a neutral scheme: these are models of
+  the types, not of any airline.
+
+**Autopilot** (all aeroplanes). Toggle with A; the mode strip at the top shows
+active modes in green and armed modes in white.
+* Lateral: heading select (HDG), or LOC/NAV, which follows the NAV1 ILS
+  localizer or a VOR course.
+* Vertical: altitude hold (ALT), vertical speed (V/S) with altitude capture,
+  and glide slope (G/S).
+* Autothrottle (Y) holds the selected speed.
+* D arms the approach: the localizer is captured from an intercept heading,
+  then the glide slope.
+* There is no autoland: the autopilot hands over at 100 ft.
+* A firm stick input disconnects the autopilot; moving the throttle disconnects
+  the autothrottle.
+* Speed and stall protection keep the aircraft out of trouble.
 
 **Light helicopter** (Bell 206 class). A rotor model rather than wings:
 * The collective (throttle lever, PgUp/PgDn) sets the rotor thrust.
@@ -279,6 +313,7 @@ src/
                   taxiways/aprons, street lights; built by worker tasks
   mvt.*           Mapbox Vector Tile (protobuf) decoder
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
+  autopilot.*     autopilot and autothrottle (HDG, LOC/NAV, ALT, V/S, G/S, speed)
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
   traffic_models.* procedural airliners, business jets, helicopters for traffic
   movers.*        vehicles moving along lanes (bridge, roads, sea routes), car following
@@ -301,7 +336,7 @@ src/
   sound.*, snd_shim.c       synthesised sound: piston and jet engines, wind, rain, thunder, horn
   capture.*, cap_shim.c     PNG screenshots, MP4 recording through ffmpeg
   net.*, net_shim.c, image_io.*, gtk_extras.*
-data/aircraft/   aircraft definitions (c172.acf, f16.acf)
+data/aircraft/   aircraft definitions (c172, f16, heli, b737, md82, b747)
 data/sea/        shipping lanes (hand-made)
 tools/fetch_osm.py   builds cache/scenery/<region>.osf from Overpass (--bridges-only on
                      first run; without it also buildings and airport ways for --no-osm)
@@ -328,7 +363,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.
@@ -346,10 +381,11 @@ gprbuild -P tests/tests.gpr
 - [x] Data-driven aircraft; F-16 with fly-by-wire and HUD
 - [ ] Roads and rail as geometry, bridges from OSM everywhere, PAPI / approach lighting systems
 - [ ] Volumetric clouds, wind shear, icing
-- [ ] Autopilot, flight plans, ATIS from METAR
+- [x] Autopilot and autothrottle, glass cockpit, airliners
+- [ ] Flight plans, ATIS from METAR, autoland
 - [ ] Force feedback, rudder pedals, mouse look, stereo sound
 - [x] Helicopter; live air traffic, ships, road and bridge traffic
-- [ ] More aircraft (airliner), multiplayer
+- [ ] More aircraft, multiplayer
 
 ## Acknowledgements
 

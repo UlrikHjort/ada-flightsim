@@ -224,7 +224,20 @@ package body Plane_Model is
 
    procedure Draw (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real) is
    begin
-      if To_String (Aircraft.Current.Shape) = "heli" then
+      if To_String (Aircraft.Current.Shape) in "narrow" | "rear_jet" | "jumbo" then
+         --  airliners: the traffic models, in a neutral scheme; gear and lights follow the aircraft
+         declare
+            Shape : constant String := To_String (Aircraft.Current.Shape);
+            K : constant Traffic_Models.Kind :=
+              (if Shape = "narrow" then Traffic_Models.Narrow_Body
+               elsif Shape = "rear_jet" then Traffic_Models.Rear_Jet else Traffic_Models.Jumbo);
+         begin
+            Traffic_Models.Draw (K, Pos, Body_To_ECEF, (0.20, 0.26, 0.38), S.Gear_Pos > 0.5, 0.0);
+            Scenery.Begin_Lights (Render_Ctx.Model (Pos, Body_To_ECEF));
+            Traffic_Models.Draw_Lights (K, Pos, Body_To_ECEF, 0.0, S.AGL < 3_000.0, not S.On_Ground);
+            Scenery.End_Lights;
+         end;
+      elsif To_String (Aircraft.Current.Shape) = "heli" then
          --  the helicopter model shared with the live traffic, in a red and white scheme
          Traffic_Models.Draw (Traffic_Models.Helicopter, Pos, Body_To_ECEF, (0.72, 0.10, 0.08), True, Prop_Angle);
          Scenery.Begin_Lights (Render_Ctx.Model (Pos, Body_To_ECEF));

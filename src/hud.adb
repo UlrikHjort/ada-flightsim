@@ -41,6 +41,8 @@ with Joystick;
 with Nav; use type Nav.Station_Kind;
 with Traffic;
 with Activity;
+with Autopilot;
+with Render_Ctx;
 with Geo;
 with Airports; use type Airports.Navaid_Kind;
 with Sound;
@@ -838,12 +840,19 @@ package body HUD is
 
 
    --  Heading-up moving map ----------------------------------------------------
+   procedure Map_In_Box (X0, Y0, Side, Rng : Real);
+
    procedure Moving_Map (W, H : Real) is
-      Rng   : constant Real := Sim.Map_Range_NM;
       Side  : constant Real := Real'Min (400.0, H * 0.45);
-      X0    : constant Real := W - Side - 16.0;
-      Y0    : constant Real := (if Sim.Show_Panel and Aircraft.Current.Panel /= Aircraft.Hud
-                                then H - Real'Min (230.0, H * 0.3) - Side - 12.0 else H - Side - 16.0);
+   begin
+      Map_In_Box (W - Side - 16.0,
+                  (if Sim.Show_Panel and Aircraft.Current.Panel /= Aircraft.Hud
+                   then H - Real'Min (230.0, H * 0.3) - Side - 12.0 else H - Side - 16.0),
+                  Side, Sim.Map_Range_NM);
+   end Moving_Map;
+
+   --  heading-up map in a square box: runways, navaids, NAV1 course, traffic, wind
+   procedure Map_In_Box (X0, Y0, Side, Rng : Real) is
       Ax    : constant Real := X0 + Side / 2.0;
       Ay    : constant Real := Y0 + Side * 0.68;
       Scale : constant Real := Side * 0.62 / (Rng * 1852.0);       --  px per metre
@@ -1035,7 +1044,7 @@ package body HUD is
          Color (0.3, 1.0, 0.4);
          Text (X0 + 8.0, Y0 + 34.0, "NAV1 " & To_String (Nav.NAV1.Ident) & " " & Fix (Nav.NAV1.Freq, 2));
       end if;
-   end Moving_Map;
+   end Map_In_Box;
 
    --  Text overlays ------------------------------------------------------------
    procedure Text_Box (X, Y : Real; Lines : String_Array; Size : Real := 14.0) is
@@ -1103,6 +1112,337 @@ package body HUD is
       return Result (1 .. N);
    end Taf_Lines;
 
+
+   ------------------------------------------------------------------
+   --  Glass cockpit (airliners): PFD, ND (the moving map) and engine/system display
+   ------------------------------------------------------------------
+   type Real_Array is array (Positive range <>) of Real;
+
+   procedure Glass_Cockpit (W, H : Real) is
+      P    : Aircraft.State renames Sim.Plane;
+      M    : Aircraft.Model renames Aircraft.Current;
+      Ph   : constant Real := Real'Min (H * 0.36, 330.0);
+      Top  : constant Real := H - Ph;
+      Sz   : constant Real := Ph - 16.0;
+      Ew   : constant Real := Sz * 0.8;
+      Xp   : constant Real := (W - (2.0 * Sz + Ew + 20.0)) / 2.0;
+      Xn   : constant Real := Xp + Sz + 10.0;
+      Xe   : constant Real := Xn + Sz + 10.0;
+      Y0   : constant Real := Top + 8.0;
+      Magenta : constant array (1 .. 3) of Real := (1.0, 0.35, 1.0);
+      procedure Mag is
+      begin
+         Color (Magenta (1), Magenta (2), Magenta (3));
+      end Mag;
+
+      procedure PFD is
+         Cx  : constant Real := Xp + Sz / 2.0;
+         Cy  : constant Real := Y0 + Sz * 0.45;
+         Ar  : constant Real := Sz * 0.29;              --  half size of the attitude window
+         Ppd : constant Real := Ar / 25.0;              --  px per degree of pitch
+         Tw  : constant Real := Sz * 0.13;              --  tape width
+      begin
+         Color (0.02, 0.02, 0.03);
+         Rect (Xp, Y0, Sz, Sz);
+         Fill (Cr);
+         --  attitude
+         Save (Cr);
+         Rect (Cx - Ar, Cy - Ar, 2.0 * Ar, 2.0 * Ar);
+         Clip (Cr);
+         Translate (Cr, Gdouble (Cx), Gdouble (Cy));
+         Rotate (Cr, Gdouble (-P.Roll * Deg));
+         Color (0.16, 0.45, 0.85);
+         Rect (-3.0 * Ar, -4.0 * Ar + P.Pitch * Ppd, 6.0 * Ar, 4.0 * Ar);
+         Fill (Cr);
+         Color (0.52, 0.33, 0.16);
+         Rect (-3.0 * Ar, P.Pitch * Ppd, 6.0 * Ar, 4.0 * Ar);
+         Fill (Cr);
+         Color (1.0, 1.0, 1.0);
+         Width (2.0);
+         Move (-3.0 * Ar, P.Pitch * Ppd);
+         Line (3.0 * Ar, P.Pitch * Ppd);
+         Stroke (Cr);
+         Font (Sz * 0.035, False, True);
+         Width (1.5);
+         for K in -8 .. 8 loop
+            if K /= 0 then
+               declare
+                  Y  : constant Real := (P.Pitch - Real (K) * 5.0) * Ppd;
+                  Hw : constant Real := (if K mod 2 = 0 then Ar * 0.28 else Ar * 0.14);
+               begin
+                  if abs Y < Ar * 1.1 then
+                     Move (-Hw, Y);
+                     Line (Hw, Y);
+                     Stroke (Cr);
+                     if K mod 2 = 0 then
+                        Text (Hw + 4.0, Y + Sz * 0.012, I (Real (abs K) * 5.0));
+                     end if;
+                  end if;
+               end;
+            end if;
+         end loop;
+         Restore (Cr);
+         --  bank scale and pointer
+         Color (1.0, 1.0, 1.0);
+         Width (1.5);
+         for A of Real_Array'(-60.0, -45.0, -30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0, 45.0, 60.0) loop
+            declare
+               R1 : constant Real := Ar * 0.98;
+               R2 : constant Real := Ar * (if abs A in 30.0 | 60.0 | 0.0 then 1.10 else 1.05);
+               T  : constant Real := (A - 90.0) * Deg;
+            begin
+               Move (Cx + Cos (T) * R1, Cy + Sin (T) * R1);
+               Line (Cx + Cos (T) * R2, Cy + Sin (T) * R2);
+               Stroke (Cr);
+            end;
+         end loop;
+         declare
+            T : constant Real := (-P.Roll - 90.0) * Deg;
+            R : constant Real := Ar * 0.95;
+         begin
+            Color (1.0, 1.0, 1.0);
+            Move (Cx + Cos (T) * R, Cy + Sin (T) * R);
+            Line (Cx + Cos (T - 0.06) * (R - 10.0), Cy + Sin (T - 0.06) * (R - 10.0));
+            Line (Cx + Cos (T + 0.06) * (R - 10.0), Cy + Sin (T + 0.06) * (R - 10.0));
+            Close_Path (Cr);
+            Fill (Cr);
+         end;
+         --  aircraft symbol
+         Color (1.0, 0.85, 0.1);
+         Rect (Cx - Ar * 0.45, Cy - 2.5, Ar * 0.3, 5.0);
+         Rect (Cx + Ar * 0.15, Cy - 2.5, Ar * 0.3, 5.0);
+         Rect (Cx - 3.0, Cy - 3.0, 6.0, 6.0);
+         Fill (Cr);
+         --  ILS diamonds
+         if Nav.NAV1.Kind = Nav.ILS then
+            declare
+               Ind : constant Nav.Indication := Nav.NAV1_Indication (P);
+               procedure Diamond (X, Y : Real) is
+               begin
+                  Move (X, Y - 7.0); Line (X + 6.0, Y); Line (X, Y + 7.0); Line (X - 6.0, Y); Close_Path (Cr);
+                  Fill (Cr);
+               end Diamond;
+            begin
+               if Ind.Valid then
+                  Mag;
+                  Diamond (Cx + Clamp (Ind.Needle, -1.0, 1.0) * Ar * 0.8, Cy + Ar - 10.0);
+               end if;
+               if Ind.GS_Valid then
+                  Mag;
+                  Diamond (Cx + Ar - 10.0, Cy - Clamp (Ind.GS_Needle, -1.0, 1.0) * Ar * 0.8);
+               end if;
+            end;
+         end if;
+         --  radio altitude near the ground
+         if P.AGL < 762.0 then
+            Font (Sz * 0.05, True, True);
+            Color (1.0, 1.0, 1.0);
+            Text_C (Cx, Cy + Ar * 0.75, "RA " & I (Real'Max (P.AGL, 0.0) / 0.3048));
+         end if;
+
+         --  speed tape (left) and altitude tape (right)
+         declare
+            procedure Tape (X : Real; Value, Px_Per, Step : Real; Label_Every : Natural; Bug : Real;
+                            Show_Bug : Boolean; Left_Side : Boolean) is
+               Base : constant Real := Real'Floor (Value / Step) * Step;
+            begin
+               Color (0.18, 0.18, 0.22, 0.9);
+               Rect (X, Cy - Ar, Tw, 2.0 * Ar);
+               Fill (Cr);
+               Save (Cr);
+               Rect (X, Cy - Ar, Tw, 2.0 * Ar);
+               Clip (Cr);
+               Color (1.0, 1.0, 1.0);
+               Width (1.5);
+               Font (Sz * 0.038, False, True);
+               for K in -12 .. 12 loop
+                  declare
+                     V : constant Real := Base + Real (K) * Step;
+                     Y : constant Real := Cy - (V - Value) * Px_Per;
+                     Lbl : constant Boolean := Integer (V / Step) mod Label_Every = 0;
+                  begin
+                     if V >= 0.0 then
+                        if Left_Side then
+                           Move (X + Tw - (if Lbl then 10.0 else 6.0), Y); Line (X + Tw, Y);
+                        else
+                           Move (X, Y); Line (X + (if Lbl then 10.0 else 6.0), Y);
+                        end if;
+                        Stroke (Cr);
+                        if Lbl then
+                           Text ((if Left_Side then X + 4.0 else X + 13.0), Y + Sz * 0.013, I (V));
+                        end if;
+                     end if;
+                  end;
+               end loop;
+               if Show_Bug then
+                  Mag;
+                  declare
+                     Y : constant Real := Cy - (Bug - Value) * Px_Per;
+                     Bx : constant Real := (if Left_Side then X + Tw - 6.0 else X);
+                  begin
+                     Rect (Bx, Y - 6.0, 6.0, 12.0);
+                     Fill (Cr);
+                  end;
+               end if;
+               Restore (Cr);
+               --  current value box
+               Color (0.0, 0.0, 0.0);
+               Rect (X - 2.0, Cy - Sz * 0.035, Tw + 4.0, Sz * 0.07);
+               Fill (Cr);
+               Color (1.0, 1.0, 1.0);
+               Width (1.5);
+               Rect (X - 2.0, Cy - Sz * 0.035, Tw + 4.0, Sz * 0.07);
+               Stroke (Cr);
+               Font (Sz * 0.05, True, True);
+               Text (X + 3.0, Cy + Sz * 0.018, I (Value));
+            end Tape;
+            use type Autopilot.Vertical_Mode;
+         begin
+            Tape (Cx - Ar - Tw - 6.0, P.IAS_Kt, Ar / 40.0, 10.0, 2, Autopilot.Spd_Sel,
+                  Autopilot.AT_Engaged, True);
+            Tape (Cx + Ar + 6.0, P.Alt / 0.3048, Ar / 400.0, 100.0, 5, Autopilot.Alt_Sel,
+                  Autopilot.Engaged or else Autopilot.Vertical /= Autopilot.Vert_Off, False);
+         end;
+         --  vertical speed: a pointer at the far right, +-2000 fpm
+         declare
+            X : constant Real := Cx + Ar + Tw + 14.0;
+            Y : constant Real := Cy - Clamp (P.VS_Fpm / 2000.0, -1.0, 1.0) * Ar * 0.9;
+         begin
+            Color (0.18, 0.18, 0.22, 0.9);
+            Rect (X, Cy - Ar, 12.0, 2.0 * Ar);
+            Fill (Cr);
+            Color (1.0, 1.0, 1.0);
+            Width (2.0);
+            Move (X, Cy);
+            Line (X + 12.0, Y);
+            Stroke (Cr);
+            Font (Sz * 0.032, False, True);
+            if abs P.VS_Fpm > 100.0 then
+               Text (X - 4.0, (if P.VS_Fpm > 0.0 then Cy - Ar - 4.0 else Cy + Ar + Sz * 0.04),
+                     I (Real (Integer (P.VS_Fpm / 50.0) * 50)));
+            end if;
+         end;
+         --  heading scale (bottom)
+         declare
+            Yh : constant Real := Cy + Ar + Sz * 0.06;
+            Pdh : constant Real := Ar / 30.0;
+            Base : constant Real := Real'Floor (P.Heading / 5.0) * 5.0;
+         begin
+            Save (Cr);
+            Rect (Cx - Ar, Yh - 4.0, 2.0 * Ar, Sz * 0.12);
+            Clip (Cr);
+            Color (1.0, 1.0, 1.0);
+            Width (1.5);
+            Font (Sz * 0.036, False, True);
+            for K in -8 .. 8 loop
+               declare
+                  Hd : constant Real := Base + Real (K) * 5.0;
+                  X  : constant Real := Cx + (Hd - P.Heading) * Pdh;
+                  Hn : constant Integer := Integer (Hd) mod 360;
+               begin
+                  Move (X, Yh); Line (X, Yh + (if Hn mod 10 = 0 then 9.0 else 5.0));
+                  Stroke (Cr);
+                  if Hn mod 10 = 0 then
+                     Text_C (X, Yh + Sz * 0.06, Pad (Hn / 10, 2));
+                  end if;
+               end;
+            end loop;
+            if Autopilot.Engaged then
+               declare
+                  D : Real := Autopilot.Hdg_Bug - P.Heading;
+               begin
+                  if D > 180.0 then D := D - 360.0; elsif D < -180.0 then D := D + 360.0; end if;
+                  Mag;
+                  Rect (Cx + Clamp (D, -32.0, 32.0) * Pdh - 5.0, Yh - 4.0, 10.0, 5.0);
+                  Fill (Cr);
+               end;
+            end if;
+            Restore (Cr);
+            Color (1.0, 0.85, 0.1);
+            Move (Cx, Yh - 4.0); Line (Cx - 5.0, Yh - 11.0); Line (Cx + 5.0, Yh - 11.0); Close_Path (Cr);
+            Fill (Cr);
+         end;
+      end PFD;
+
+      procedure Engine_Display is
+         N  : constant Positive := M.Engines;
+         Gr : constant Real := Real'Min (Ew / (2.0 * Real (N) + 1.0), Sz * 0.13);
+         Ly : Real := Y0 + Gr * 2.8 + 10.0;
+         procedure Row (Label, Value : String; R, G, B : Real := 1.0) is
+         begin
+            Color (0.7, 0.75, 0.8);
+            Text (Xe + 10.0, Ly, Label);
+            Color (R, G, B);
+            Text (Xe + Ew * 0.48, Ly, Value);
+            Ly := Ly + Sz * 0.075;
+         end Row;
+      begin
+         Color (0.02, 0.02, 0.03);
+         Rect (Xe, Y0, Ew, Sz);
+         Fill (Cr);
+         for E in 1 .. N loop
+            declare
+               X  : constant Real := Xe + Ew * (Real (E) - 0.5) / Real (N);
+               Y  : constant Real := Y0 + Gr * 1.4;
+               N1 : constant Real := Clamp (P.N1 * 100.0, 0.0, 110.0);
+               A0 : constant Real := Pi * 0.75;
+               A  : constant Real := A0 + N1 / 110.0 * Pi * 1.2;
+            begin
+               Color (0.4, 0.4, 0.45);
+               Width (2.0);
+               Arc_Path (X, Y, Gr, A0, A0 + Pi * 1.2);
+               Stroke (Cr);
+               Color (1.0, 1.0, 1.0);
+               Width (3.0);
+               Move (X, Y);
+               Line (X + Cos (A) * Gr, Y + Sin (A) * Gr);
+               Stroke (Cr);
+               Font (Sz * 0.045, True, True);
+               Text_C (X, Y + Gr * 0.95, Fix (N1, 1));
+               if P.Reverser_Pos > 0.1 then
+                  Color (1.0, 0.75, 0.1);
+                  Text_C (X, Y - Gr * 0.35, "REV");
+               end if;
+            end;
+         end loop;
+         Font (Sz * 0.034, False, True);
+         Color (0.7, 0.75, 0.8);
+         Text_C (Xe + Ew / 2.0, Y0 + Gr * 2.55, "N1 %");
+         Font (Sz * 0.045, True, True);
+         Row ("THR", I (Sim.Ctl.Throttle * 100.0) & "%");
+         Row ("FLAPS", (if Sim.Ctl.Flaps = 0 and then P.Flap_Deg < 0.5 then "UP" else I (P.Flap_Deg)),
+              (if abs (P.Flap_Deg - Aircraft.Flap_Angle (Sim.Ctl.Flaps)) > 0.5 then 1.0 else 0.3),
+              (if abs (P.Flap_Deg - Aircraft.Flap_Angle (Sim.Ctl.Flaps)) > 0.5 then 0.75 else 1.0),
+              (if abs (P.Flap_Deg - Aircraft.Flap_Angle (Sim.Ctl.Flaps)) > 0.5 then 0.1 else 0.4));
+         if P.Gear_Pos > 0.99 then
+            Row ("GEAR", "DOWN", 0.3, 1.0, 0.4);
+         elsif P.Gear_Pos < 0.01 then
+            Row ("GEAR", "UP");
+         else
+            Row ("GEAR", "TRANSIT", 1.0, 0.75, 0.1);
+         end if;
+         if M.Has_Speedbrake then
+            Row ("SPLR", (if P.Speedbrake_Pos > 0.6 then "GROUND" elsif P.Speedbrake_Pos > 0.05 then "FLIGHT"
+                          elsif Sim.Ctl.Spoiler_Arm then "ARMED" else "-"),
+                 (if P.Speedbrake_Pos > 0.05 then 1.0 else 0.3), (if P.Speedbrake_Pos > 0.05 then 0.75 else 1.0),
+                 (if P.Speedbrake_Pos > 0.05 then 0.1 else 0.4));
+         end if;
+         if M.Autobrake then
+            Row ("A/BRK", (case Sim.Ctl.Autobrake is when 0 => "OFF", when 1 => "LO", when 2 => "MED",
+                           when others => "MAX"));
+         end if;
+         Row ("TRIM", Fix (Sim.Ctl.Trim * 10.0, 1));
+         Row ("GW", Fix (M.Mass / 1000.0, 1) & " t");
+      end Engine_Display;
+   begin
+      Color (0.11, 0.11, 0.12, 0.95);
+      Rect (0.0, Top, W, Ph);
+      Fill (Cr);
+      PFD;
+      Map_In_Box (Xn, Y0, Sz, (if Sim.Map_Range_NM > 0.0 then Sim.Map_Range_NM else 15.0));
+      Engine_Display;
+   end Glass_Cockpit;
+
    --  callsign, type and altitude next to nearby live traffic
    procedure Traffic_Labels is
       procedure Show (T : Traffic.Target_Info; Callsign, Type_Code : String) is
@@ -1135,6 +1475,64 @@ package body HUD is
       Font (11.0, False, True);
       Traffic.For_Each (Show'Access);
    end Traffic_Labels;
+
+   --  autopilot flight mode annunciator: top centre; active modes green, armed white
+   procedure Autopilot_Strip (W : Real) is
+      use Autopilot;
+      Recent : constant Boolean := Render_Ctx.Frame.Time_S - Last_Touch < 6.0;
+      type Cell is record
+         Text  : Unbounded_String;
+         State : Integer;      --  2 active, 1 armed, 0 target only
+      end record;
+      Cells : array (1 .. 8) of Cell;
+      N : Natural := 0;
+      procedure Add (T : String; St : Integer) is
+      begin
+         N := N + 1;
+         Cells (N) := (To_Unbounded_String (T), St);
+      end Add;
+      function Signed (X : Real) return String is ((if X >= 0.0 then "+" else "-") & I (abs X));
+      X, Total : Real := 0.0;
+   begin
+      if not (Engaged or else AT_Engaged or else Recent) then
+         return;
+      end if;
+      Add ((if AT_Engaged then "A/T " else "SPD ") & I (Spd_Sel), (if AT_Engaged then 2 else 0));
+      Add ("HDG " & Pad (Integer (Hdg_Bug) mod 360, 3), (if Engaged and then Lateral = Heading then 2 else 0));
+      if Lateral = Loc or else Loc_Armed then
+         Add ((if Nav."=" (Nav.NAV1.Kind, Nav.ILS) then "LOC" else "NAV"), (if Lateral = Loc then 2 else 1));
+      end if;
+      Add ("ALT " & I (Alt_Sel), (if Engaged and then Vertical = Alt_Hold then 2 else 0));
+      Add ("V/S " & Signed (VS_Sel), (if Engaged and then Vertical = Vert_Speed then 2 else 0));
+      if Vertical = Glide_Slope or else GS_Armed then
+         Add ("G/S", (if Vertical = Glide_Slope then 2 else 1));
+      end if;
+      Add ((if Engaged then "AP" else "AP OFF"), (if Engaged then 2 else 0));
+      Font (14.0, True, True);
+      for K in 1 .. N loop
+         Total := Total + Text_Width (To_String (Cells (K).Text)) + 18.0;
+      end loop;
+      X := W / 2.0 - Total / 2.0;
+      Color (0.0, 0.0, 0.0, 0.6);
+      Rect (X - 6.0, 8.0, Total + 12.0, 26.0);
+      Fill (Cr);
+      for K in 1 .. N loop
+         case Cells (K).State is
+            when 2 => Color (0.25, 1.0, 0.4);
+            when 1 => Color (1.0, 1.0, 1.0);
+            when others => Color (0.55, 0.65, 0.75);
+         end case;
+         Text (X + 3.0, 26.0, To_String (Cells (K).Text));
+         X := X + Text_Width (To_String (Cells (K).Text)) + 18.0;
+         if K < N then
+            Color (0.4, 0.4, 0.45);
+            Width (1.0);
+            Move (X - 9.0, 11.0);
+            Line (X - 9.0, 31.0);
+            Stroke (Cr);
+         end if;
+      end loop;
+   end Autopilot_Strip;
 
    procedure Draw (Cr : Cairo.Cairo_Context; Width, Height : Integer) is
       W : constant Real := Real (Width);
@@ -1197,6 +1595,10 @@ package body HUD is
          elsif Sim.Show_Panel then
             Fighter_Data (W, H);
          end if;
+      elsif Aircraft.Current.Panel = Aircraft.Glass then
+         if Sim.Show_Panel then
+            Glass_Cockpit (W, H);
+         end if;
       elsif Sim.Show_Panel then
          Panel (W, H);
       end if;
@@ -1204,7 +1606,10 @@ package body HUD is
       if Activity.Show_Labels then
          Traffic_Labels;
       end if;
-      if Sim.Map_Range_NM > 0.0 then
+      Autopilot_Strip (W);
+      if Sim.Map_Range_NM > 0.0
+        and then not (Aircraft.Current.Panel = Aircraft.Glass and then Sim.Show_Panel)
+      then
          Moving_Map (W, H);
       end if;
       if Sim.Message /= "" and then not Sim.Shot_Mode then
@@ -1258,7 +1663,11 @@ package body HUD is
             U ("PgUp PgDn  + -       throttle"),
             U ("Home / End           elevator trim nose up / down"),
             U ("F / Shift+F          flaps down / up"),
-            U ("G                    landing gear up / down (F-16)"),
+            U ("G                    landing gear up / down"),
+            U ("Del / Backspace / /  spoilers (off-armed-flight) / reversers / autobrake"),
+            U ("A  Y  D              autopilot / autothrottle / approach (ILS, VOR)"),
+            U ("F5 F6  F7 F8         autopilot heading / altitude"),
+            U ("9 0  F2 F3           vertical speed / speed"),
             U ("B                    wheel brakes (hold)"),
             U ("P                    parking brake"),
             U ("C                    view: cockpit / chase / orbit"),

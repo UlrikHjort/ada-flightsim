@@ -166,7 +166,7 @@ procedure Flightsim is
       Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
                 & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit] [--pos LAT,LON[,HDG]]"
                 & " [--aircraft c172|f16] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
-                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--no-panel]"
+                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--no-panel] [--ap]"
                 & " [--traffic air=LEVEL,bridge=..,ships=..,roads=..,details=..,labels=yes|no]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
@@ -233,6 +233,8 @@ begin
             MSAA := Natural'Value (Next);
          elsif A = "--ils" then
             Cfg.Tune_ILS := True;
+         elsif A = "--ap" then
+            Cfg.Start_AP := True;
          elsif A = "--map" then
             Cfg.Map_NM := Long_Float'Value (Next);
          elsif A = "--shot" then

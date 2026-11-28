@@ -69,8 +69,45 @@ procedure Fdm_Test is
       C.Parking_Brake := False;
       C.Gear_Down := False;
    end Air;
+   --  airliner take-off: full thrust, rotate at Vr to 10 degrees, gear up after lift-off
+   procedure Airliner_Takeoff (Name, File : String; Flaps : Natural; Vr : Real) is
+      Lat0, Lon0 : Real;
+      Lift_Kt, Lift_Dist : Real := 0.0;
+      Lifted : Boolean := False;
+   begin
+      Put_Line ("=== " & Name);
+      Load_Model (File);
+      Reset (S, 55.62, 12.65, 5.0, 90.0);
+      Lat0 := S.Lat;
+      Lon0 := S.Lon;
+      C := (others => <>);
+      C.Parking_Brake := False;
+      C.Flaps := Flaps;
+      for I in 1 .. 50 loop Step (S, C, W, 0.02); end loop;
+      Show ("at rest     ");
+      C.Throttle := 0.95;
+      for I in 1 .. 4500 loop
+         Step (S, C, W, 0.02);
+         if S.IAS_Kt > Vr then
+            C.Elevator := Clamp (0.25 * (10.0 - S.Pitch) - 0.12 * S.Omega.Y / Deg, -1.0, 1.0);
+         end if;
+         if not S.On_Ground and then not Lifted then
+            Lifted := True;
+            Lift_Kt := S.IAS_Kt;
+            Lift_Dist := Sqrt (((S.Lat - Lat0) * 111_320.0) ** 2 + ((S.Lon - Lon0) * 111_320.0 * Cos (S.Lat * Deg)) ** 2);
+         end if;
+         if S.AGL > 30.0 then C.Gear_Down := False; end if;
+         if S.AGL > 300.0 then C.Flaps := 0; end if;
+         if I mod 750 = 0 then Show ("takeoff     "); end if;
+      end loop;
+      Put (" lift-off at"); R_IO.Put (Lift_Kt, 1, 0, 0); Put (" kt after"); R_IO.Put (Lift_Dist, 1, 0, 0);
+      Put_Line (" m");
+   end Airliner_Takeoff;
 begin
    W.Valid := True;
+   Airliner_Takeoff ("737-800 class", "data/aircraft/b737.acf", 3, 145.0);
+   Airliner_Takeoff ("MD-82 class", "data/aircraft/md82.acf", 1, 140.0);
+   Airliner_Takeoff ("747-400 class", "data/aircraft/b747.acf", 4, 160.0);
    Put_Line ("=== Cessna 172");
    Load_Model ("data/aircraft/c172.acf");
    Reset (S, 55.62, 12.65, 5.0, 40.0);
