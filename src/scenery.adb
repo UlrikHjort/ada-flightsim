@@ -70,6 +70,8 @@ package body Scenery is
    Runway_Layer : aliased Layer;
    OSM_Layer    : aliased Layer;
    Landmark_Layer : aliased Layer;     --  hand-modelled landmarks (Gladsaxe mast ...)
+   Beacon_Layer   : aliased Layer;     --  obstruction lights on tall buildings drawn from OSM
+   Beacons_Built  : Boolean := False;
 
    --  Øresund Bridge advent lights: one pylon top per Advent Sunday (in OSM_Layer coordinates).
    --  Order seen from the north: 1 left back, 2 left front, 3 right back, 4 right front.
@@ -1100,6 +1102,43 @@ package body Scenery is
       L.Dirty := True;
    end Build_Gladsaxe;
 
+   ------------------------------------------------------------------
+   --  Aviation obstruction lights on tall buildings (the buildings themselves
+   --  come from OSM).  Heights are above the ground; built the first time the
+   --  camera comes near, so the elevation tiles are there.
+   ------------------------------------------------------------------
+   procedure Build_Beacons (L : in out Layer) is
+      Red   : constant Vec3 := (1.0, 0.08, 0.04);
+      White : constant Vec3 := (1.0, 1.0, 0.97);
+      procedure Light (Lat, Lon, H : Real; Size, Kind, Mode : Real; Col : Vec3) is
+      begin
+         Vertex (L.Lights, Local (L, Lat, Lon, Terrain.Sample_Elevation (Lat, Lon) + H), (Size, Kind, Mode), Col);
+      end Light;
+      --  Turning Torso, Malmö (190 m): twisting tower about 25 m across
+      TT_Lat : constant Real := 55.613284;
+      TT_Lon : constant Real := 12.976328;
+   begin
+      Set_Origin (L, 55.68, 12.70);
+      --  Herlev Hospital, bed tower (120 m): red flash on the roof every two seconds,
+      --  seen 15 km and more away (kind 3, like the aircraft lights)
+      Light (55.7314525, 12.4438756, 121.5, 2.5, 3.0, 9.0, Red);
+      --  Turning Torso: white flash on top
+      Light (TT_Lat, TT_Lon, 191.0, 2.5, 2.0, 3.0, White);
+      --  steady red on all four sides, 20 m above and below the middle
+      for Lv in 0 .. 1 loop
+         for K in 0 .. 3 loop
+            declare
+               A  : constant Real := Real (K) * Pi / 2.0;
+               Rd : constant Real := 14.0;
+            begin
+               Light (TT_Lat + Cos (A) * Rd / 110_540.0, TT_Lon + Sin (A) * Rd / (111_320.0 * Cos (TT_Lat * Deg)),
+                      (if Lv = 0 then 75.0 else 115.0), 1.5, 1.0, 0.0, Red);
+            end;
+         end loop;
+      end loop;
+      L.Dirty := True;
+   end Build_Beacons;
+
    procedure Load_Scenery (Data_Dir, Cache_Dir : String) is
       Region : constant String := Cache_Dir & "/scenery/oresund.osf";
    begin
@@ -1233,7 +1272,7 @@ package body Scenery is
      --  a_size.z: blink mode (integer part) and phase (fraction).
      --  0 steady, 1 slow on/off, 2 strobe (double flash), 3 anti-collision beacon (short red flash),
      --  4/5 rotating airport beacon white/green beam, 6 PAPI unit, 7 sequenced approach flasher,
-     --  8 mast obstruction strobe
+     --  8 mast obstruction strobe, 9 slow red obstruction flash (0.5 Hz)
      " float mode = floor(a_size.z + 0.001); float ph = a_size.z - mode;" &
      " float f = fract(u_time * 0.8); float blink = 1.0; vec3 col = a_color;" &
      " vec2 to_cam = normalize(-w.xy + vec2(1e-4));" &
@@ -1252,6 +1291,8 @@ package body Scenery is
      " else if (mode == 7.0) blink = step(fract(u_time * 2.0 - ph), 0.06) * 1.5;" &
      --  8: high-intensity white strobes on a tall mast, all levels together 40 times a minute, day and night
      " else if (mode == 8.0) blink = step(fract(u_time / 1.5), 0.07) * 1.8;" &
+     --  9: red obstruction flash on a tall building, once every two seconds
+     " else if (mode == 9.0) blink = step(fract(u_time * 0.5), 0.12) * 1.5;" &
      --  kind 3: aircraft lights, seen from far away at night
      " bool plane = a_size.y > 2.5;" &
      " float bright = plane ? max(u_night, 0.3) : max(u_night, step(1.5, a_size.y));" &
@@ -1364,6 +1405,11 @@ package body Scenery is
       end if;
       Upload_If_Dirty (OSM_Layer);
       Upload_If_Dirty (Landmark_Layer);
+      if not Beacons_Built and then Geo.Distance (Cam_Lat, Cam_Lon, 55.68, 12.70) < 80_000.0 then
+         Build_Beacons (Beacon_Layer);
+         Beacons_Built := True;
+      end if;
+      Upload_If_Dirty (Beacon_Layer);
    end Update;
 
    procedure Set_Common (Prog : GLuint) is
@@ -1421,7 +1467,7 @@ package body Scenery is
       Set_Common (Decal_Prog);
       Enable (GL_POLYGON_OFFSET_FILL);
       Polygon_Offset (-2.0, -8.0);
-      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access) loop
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access, Beacon_Layer'Access) loop
          Shaders.Set (Decal_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Decals);
       end loop;
@@ -1440,7 +1486,7 @@ package body Scenery is
          Shaders.Set (Lit_Prog, "u_glow", Float (P.X), Float (P.Y), Float (P.Z));
          Shaders.Set (Lit_Prog, "u_glow2", Float (0.30 * N), Float (0.25 * N), Float (0.17 * N));
       end;
-      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access) loop
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access, Beacon_Layer'Access) loop
          Shaders.Set (Lit_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Objects);
          Draw (L.M_Lines, GL_LINES);
@@ -1515,7 +1561,7 @@ package body Scenery is
       Enable (GL_BLEND);
       Blend_Func (GL_ONE, GL_ONE);
       Depth_Mask (GL_FALSE);
-      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access) loop
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access, Beacon_Layer'Access) loop
          Shaders.Set (Light_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Lights, GL_POINTS);
       end loop;
