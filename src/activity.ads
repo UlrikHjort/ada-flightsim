@@ -38,6 +38,10 @@ package Activity is
    --  callsign / type / altitude labels next to live traffic
    Show_Labels : Boolean := True;
 
+   --  colour of the floodlights on the Øresund Bridge pylons at night
+   type Bridge_Colour is (White, Blue, Red);
+   Bridge_Light : Bridge_Colour := White;
+
    --  0 for Off, rising with the level (Low 0.4, Medium 1, High 2.2): a density multiplier
    function Density (C : Category) return Long_Float;
 

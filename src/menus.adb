@@ -994,6 +994,12 @@ package body Menus is
    begin
       Sim.Use_Real_Clock;
    end M_Real_Time;
+   procedure M_Bridge_Light (I : access Gtk_Menu_Item_Record'Class) is
+   begin
+      Activity.Bridge_Light := Activity.Bridge_Colour'Value (I.Get_Name);
+      Activity.Save;
+   end M_Bridge_Light;
+
    procedure M_Activity (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1256,6 +1262,19 @@ package body Menus is
       Separator (M);
       Item (M, "_Weather...", M_Weather'Access);
       Item (M, "_Traffic and activity...", M_Activity'Access);
+      Separator (M);
+      for C in Activity.Bridge_Colour loop
+         declare
+            It : Gtk_Menu_Item;
+         begin
+            Gtk_New_With_Label
+              (It, "Øresund Bridge pylons: " & Ada.Characters.Handling.To_Lower (Activity.Bridge_Colour'Image (C))
+                   & " light");
+            It.Set_Name (Activity.Bridge_Colour'Image (C));
+            It.On_Activate (M_Bridge_Light'Access);
+            M.Append (It);
+         end;
+      end loop;
 
       M := Add_Menu ("_View");
       Item (M, "_Cockpit", M_Cockpit'Access);

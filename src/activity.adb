@@ -80,6 +80,14 @@ package body Activity is
                   if Key = "labels" then
                      Show_Labels := Val in "yes" | "on" | "true" | "1";
                      Found := True;
+                  elsif Key = "bridge_light" then
+                     begin
+                        Bridge_Light := Bridge_Colour'Value (Val);
+                     exception
+                        when Constraint_Error =>
+                           return "unknown bridge light """ & Val & """ (white, blue, red)";
+                     end;
+                     Found := True;
                   else
                      for C in Category loop
                         if Name (C) = Key or else Key = "all" then
@@ -94,7 +102,7 @@ package body Activity is
                      end loop;
                   end if;
                   if not Found then
-                     return "unknown category """ & Key & """ (air, bridge, ships, roads, details, all, labels)";
+                     return "unknown category """ & Key & """ (air, bridge, ships, roads, details, all, labels, bridge_light)";
                   end if;
                end;
             end if;
@@ -137,6 +145,7 @@ package body Activity is
          Ada.Text_IO.Put_Line (F, Name (C) & "=" & Ada.Characters.Handling.To_Lower (Level'Image (Levels (C))));
       end loop;
       Ada.Text_IO.Put_Line (F, "labels=" & (if Show_Labels then "yes" else "no"));
+      Ada.Text_IO.Put_Line (F, "bridge_light=" & Ada.Characters.Handling.To_Lower (Bridge_Colour'Image (Bridge_Light)));
       Ada.Text_IO.Close (F);
    exception
       when others =>

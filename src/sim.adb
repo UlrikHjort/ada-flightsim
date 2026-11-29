@@ -515,6 +515,74 @@ package body Sim is
       if K_Zoom_Out then Orbit_Dist := Clamp (Orbit_Dist * (1.0 + 1.0 * Dt), 8.0, 2000.0); end if;
    end Update_Controls;
 
+   ------------------------------------------------------------------
+   --  On foot
+   ------------------------------------------------------------------
+   Paces      : constant array (1 .. 3) of Real := (1.4, 3.0, 5.5);   --  m/s: walk, jog, bicycle
+   Pace       : Positive := 1;
+   Walk_Pitch : Real := 0.0;          --  deg, looking up/down
+   Walk_Look_Up, Walk_Look_Dn : Boolean := False;
+   Walk_Run   : Boolean := False;     --  Shift held: run (2.5 x the pace)
+   Plane_Hidden : Boolean := False;   --  started on foot: no aircraft parked next to us
+   Eye_H      : constant Real := 1.7;
+
+   function Walk_Pace return String is
+     ((case Pace is
+          when 1 => (if Walk_Run then "running" else "walking"),
+          when 2 => (if Walk_Run then "sprinting" else "jogging"),
+          when others => (if Walk_Run then "racing" else "cycling"))
+      & Integer'Image (Integer (Paces (Pace) * (if Walk_Run then 2.5 else 1.0) * 3.6)) & " km/h");
+
+   function Ground_At (Lat, Lon : Real) return Real is
+      H : Real;
+      Known : Boolean;
+   begin
+      Terrain.Height_At (Lat, Lon, H, Known);
+      if not Known then
+         H := Terrain.Sample_Elevation (Lat, Lon);
+      end if;
+      return Real'Max (H, 0.0);       --  the sea (and the bathing piers) at sea level
+   end Ground_At;
+
+   procedure Toggle_Walk is
+   begin
+      if Walking then
+         Walking := False;
+         Plane_Hidden := False;
+         Flash ("Back in the aircraft");
+      elsif not Plane.On_Ground or else Plane.GS_Kt > 1.0 then
+         Flash ("Stop on the ground first");
+      else
+         declare
+            H : constant Real := Plane.Heading * Deg;
+            Side : constant Real := 4.0 + 0.25 * Aircraft.Current.Chase_Dist;   --  clear of the wing
+            N : constant Real := -Sin (H) * Side - Cos (H) * 3.0;
+            E : constant Real := Cos (H) * Side - Sin (H) * 3.0;
+         begin
+            Walk_Lat := Plane.Lat + N / 110_540.0;
+            Walk_Lon := Plane.Lon + E / (111_320.0 * Cos (Plane.Lat * Deg));
+            Walk_Hdg := Plane.Heading + 90.0;     --  looking back at the aircraft
+            Walk_Pitch := 0.0;
+            Walking := True;
+            Flash ("On foot: arrows walk (Shift runs), PgUp/PgDn look, + - pace, Ctrl+W back in");
+         end;
+      end if;
+   end Toggle_Walk;
+
+   procedure Walk_Update (Dt : Real) is
+      V : constant Real := Paces (Pace) * (if Walk_Run then 2.5 else 1.0)
+        * ((if K_Up then 1.0 else 0.0) - (if K_Down then 0.6 else 0.0));
+      H : Real;
+   begin
+      Walk_Hdg := Walk_Hdg + 70.0 * Dt * ((if K_Right then 1.0 else 0.0) - (if K_Left then 1.0 else 0.0));
+      if Walk_Hdg >= 360.0 then Walk_Hdg := Walk_Hdg - 360.0; elsif Walk_Hdg < 0.0 then Walk_Hdg := Walk_Hdg + 360.0; end if;
+      Walk_Pitch := Clamp (Walk_Pitch + 50.0 * Dt * ((if Walk_Look_Up then 1.0 else 0.0) - (if Walk_Look_Dn then 1.0 else 0.0)),
+                           -70.0, 70.0);
+      H := Walk_Hdg * Deg;
+      Walk_Lat := Walk_Lat + Cos (H) * V * Dt / 110_540.0;
+      Walk_Lon := Walk_Lon + Sin (H) * V * Dt / (111_320.0 * Cos (Walk_Lat * Deg));
+   end Walk_Update;
+
    Shot_Wait  : Real := 0.0;
    Shot_Ready : Natural := 0;
    Shot_Draw  : Boolean := False;   --  screenshot mode draws nothing until the scenery is loaded
@@ -562,7 +630,7 @@ package body Sim is
 
       Wx := Weather.Current;
       Update_Controls (Dt);
-      if not Loading and then not Paused and then Dialogs_Open = 0 then
+      if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Autopilot.Update (Plane, Ctl, Pilot_Stick, Dt * Sim_Rate);
       end if;
       if Ctl.Reversers and then Plane.On_Ground and then Plane.GS_Kt < 25.0 then
@@ -585,6 +653,14 @@ package body Sim is
          then
             Loading := False;
             Place_At_Start;
+            if Cfg.Walk_Start then
+               Walking := True;
+               Plane_Hidden := True;
+               Walk_Lat := Cfg.Pos_Lat;
+               Walk_Lon := Cfg.Pos_Lon;
+               Walk_Hdg := Cfg.Pos_Hdg;
+               Flash ("On foot: arrows walk (Shift runs), PgUp/PgDn look, + - pace");
+            end if;
             if Cfg.Start_AP and then Cfg.Air_Ft > 0.0 then
                Aircraft.Step (Plane, Ctl, Wx, 0.001);
                AP_Toggle;
@@ -599,6 +675,10 @@ package body Sim is
                Paused := True;      --  then freeze the aircraft where it was placed
             end if;
             Put_Line ("Scenery ready after" & Integer (Load_Time)'Image & " s");
+         end if;
+      elsif Walking then
+         if not Paused and then Dialogs_Open = 0 then
+            Walk_Update (Dt);
          end if;
       elsif not Paused and then Dialogs_Open = 0 then
          declare
@@ -696,7 +776,7 @@ package body Sim is
                   N1           => Plane.N1,
                   Afterburner  => Plane.Afterburner,
                   Crashed      => Plane.Crashed,
-                  Paused       => Paused or Loading or Dialogs_Open > 0,
+                  Paused       => Paused or Loading or Dialogs_Open > 0 or Walking,
                   Outside      => View /= Cockpit,
                   Rain         => Precip.Intensity (Wx, Plane.Alt)));
       if Aircraft.Current.Engine = Aircraft.Turboshaft then
@@ -732,6 +812,22 @@ package body Sim is
       Aspect     : constant Real := Real (Width) / Real (Height);
    begin
       Fov_Deg := (if View = Cockpit then 62.0 else 60.0);
+      if Walking then
+         declare
+            P  : constant Vec3 := Geo.To_ECEF ((Walk_Lat, Walk_Lon, Ground_At (Walk_Lat, Walk_Lon) + Eye_H));
+            WN : constant Mat3 := NED_To_ECEF (Walk_Lat, Walk_Lon);
+            Yw : constant Real := (Walk_Hdg + Look_Yaw) * Deg;
+            Pt : constant Real := (Walk_Pitch + Look_Pitch) * Deg;
+            F_N : constant Vec3 := (Cos (Pt) * Cos (Yw), Cos (Pt) * Sin (Yw), -Sin (Pt));
+            Up_E : constant Vec3 := WN * Vec3'(0.0, 0.0, -1.0);
+         begin
+            Cam := P;
+            Fwd := WN * F_N;
+            Right := Normalize (Cross (Fwd, Up_E));
+            Up := Cross (Right, Fwd);
+            Fov := 62.0;
+         end;
+      else
       case View is
          when Cockpit =>
             declare
@@ -775,6 +871,7 @@ package body Sim is
                Up := Cross (Right, Fwd);
             end;
       end case;
+      end if;
 
       declare
          G : constant Geo.Geodetic := Geo.To_Geodetic (Cam);
@@ -854,7 +951,7 @@ package body Sim is
                Scenery.Draw;
                Traffic.Draw;
                Movers.Draw (Near => Pass = 2);
-               if View /= Cockpit then
+               if (View /= Cockpit or else Walking) and then not Plane_Hidden then
                   Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
                end if;
                Scenery.Draw_Lights;
@@ -946,6 +1043,27 @@ package body Sim is
         (K = Gdk.Types.Gdk_Key_Type (Character'Pos (C))
          or else K = Gdk.Types.Gdk_Key_Type (Character'Pos (Ada.Characters.Handling.To_Upper (C))));
    begin
+      if K = GDK_Shift_L or else K = GDK_Shift_R then
+         Walk_Run := Pressed;            --  only used on foot
+      end if;
+      if Walking then
+         if K = GDK_Page_Up then
+            Walk_Look_Up := Pressed;
+            return;
+         elsif K = GDK_Page_Down then
+            Walk_Look_Dn := Pressed;
+            return;
+         elsif Is_Char ('+') or else K = GDK_KP_Add or else Is_Char ('=') or else Is_Char ('-')
+           or else K = GDK_KP_Subtract
+         then
+            if Pressed then
+               Pace := (if Is_Char ('-') or else K = GDK_KP_Subtract then Positive'Max (Pace - 1, 1)
+                        else Positive'Min (Pace + 1, Paces'Last));
+               Flash (Walk_Pace);
+            end if;
+            return;
+         end if;
+      end if;
       if K = GDK_Up or K = GDK_KP_8 then K_Up := Pressed;
       elsif K = GDK_Down or K = GDK_KP_2 then K_Down := Pressed;
       elsif K = GDK_Left or K = GDK_KP_4 then K_Left := Pressed;

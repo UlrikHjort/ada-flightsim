@@ -1570,7 +1570,8 @@ package body HUD is
                & (if Sim.Sim_Rate /= 1.0 then "   x" & I (Sim.Sim_Rate) else "")),
             U ("Terrain tiles " & I (Real (Terrain.Tiles_Loaded)) & " (" & I (Real (Terrain.Tiles_Pending)) & " pending)"
                & "  OSM " & I (Real (Vector_Tiles.Tiles_Loaded)) & " (" & I (Real (Vector_Tiles.Tiles_Pending)) & ")"),
-            U (Fix (Sim.Plane.Lat, 4) & "N " & Fix (Sim.Plane.Lon, 4) & "E  " & I (Sim.Plane.Alt / 0.3048) & "ft MSL"),
+            U (if Sim.Walking then Fix (Sim.Walk_Lat, 5) & "N " & Fix (Sim.Walk_Lon, 5) & "E  on foot"
+               else Fix (Sim.Plane.Lat, 4) & "N " & Fix (Sim.Plane.Lon, 4) & "E  " & I (Sim.Plane.Alt / 0.3048) & "ft MSL"),
             U (if Joystick.Connected then "Joystick: " & Joystick.Name else "Joystick: none (keyboard)"),
             U (if Traffic.Status /= "" then Traffic.Status else "Traffic: off"),
             U ((if Sound.Muted then "Sound muted (M)" elsif Sound.Available then "Sound" & Sound.Volume'Image & " % (M, < >)" else "Sound off")
@@ -1589,7 +1590,15 @@ package body HUD is
       if Sim.Plane.On_Ground then
          Max_G := 1.0;
       end if;
-      if Aircraft.Current.Panel = Aircraft.Hud then
+      if Sim.Walking then
+         declare
+            T : constant String := "On foot, " & Sim.Walk_Pace & ", heading " & Pad (Integer (Sim.Walk_Hdg) mod 360, 3)
+              & "   (arrows, Shift runs, PgUp/PgDn, + -, Ctrl+W)";
+         begin
+            Font (14.0, False, True);
+            Text_Box (W / 2.0 - Text_Width (T) / 2.0, H - 40.0, (1 => U (T)), 14.0);
+         end;
+      elsif Aircraft.Current.Panel = Aircraft.Hud then
          if Sim.View = Sim.Cockpit then
             Fighter_Hud (W, H);
          elsif Sim.Show_Panel then
@@ -1606,8 +1615,10 @@ package body HUD is
       if Activity.Show_Labels then
          Traffic_Labels;
       end if;
-      Autopilot_Strip (W);
-      if Sim.Map_Range_NM > 0.0
+      if not Sim.Walking then
+         Autopilot_Strip (W);
+      end if;
+      if Sim.Map_Range_NM > 0.0 and then not Sim.Walking
         and then not (Aircraft.Current.Panel = Aircraft.Glass and then Sim.Show_Panel)
       then
          Moving_Map (W, H);

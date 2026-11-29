@@ -47,7 +47,8 @@ package Sim is
       Orbit_Az, Orbit_El, Orbit_Dist : Real := 0.0;
       Orbit_Rate : Real := 0.0;                --  deg/s the orbit camera turns by itself
       Movie_S    : Real := 0.0;                --  > 0 with Shot_Path: render this many seconds as PNG frames
-      Movie_Fps  : Real := 15.0;               --  (fixed time step, PATH-0001.png ...)
+      Movie_Fps  : Real := 15.0;
+      Walk_Start : Boolean := False;           --  secret --walk: start on foot (at Scaniabadet, Malmö)               --  (fixed time step, PATH-0001.png ...)
       No_Sound   : Boolean := False;
       No_OSM     : Boolean := False;
       Tune_ILS   : Boolean := False;            --  tune NAV1 to the ILS ahead at start
@@ -83,6 +84,14 @@ package Sim is
    Shot_Taken : Boolean := False;
    function Movie_Done return Boolean;   --  --movie: all frames rendered and saved
    FPS        : Real := 0.0;
+
+   --  On foot (secret: Ctrl+W gets out of the aircraft on the ground and back in;
+   --  --walk starts at Scaniabadet in Malmö).  Arrows walk and turn (Shift runs), PgUp/PgDn look
+   --  up and down, + and - change the pace (walk, jog, bicycle).
+   Walking    : Boolean := False;
+   Walk_Lat, Walk_Lon, Walk_Hdg : Real := 0.0;
+   procedure Toggle_Walk;
+   function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)
 
    --  Simulation date/time, seconds since 2000-01-01 12:00 UTC

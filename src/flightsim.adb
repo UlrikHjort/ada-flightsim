@@ -134,6 +134,13 @@ procedure Flightsim is
          Gtk.Main.Main_Quit;
          return True;
       end if;
+      --  Ctrl+W: get out and walk (not in the menus)
+      if (Event.State and Gdk.Types.Control_Mask) /= 0
+        and then (Event.Keyval = Character'Pos ('w') or Event.Keyval = Character'Pos ('W'))
+      then
+         Sim.Toggle_Walk;
+         return True;
+      end if;
       --  Alt/Ctrl combinations and F10 go to GTK (menu mnemonics)
       if (Event.State and (Gdk.Types.Mod1_Mask or Gdk.Types.Control_Mask)) /= 0
         or else Event.Keyval = 16#FFC7#
@@ -252,6 +259,14 @@ begin
                Cfg.Orbit_El := Long_Float'Value (V (C1 + 1 .. C2 - 1));
                Cfg.Orbit_Dist := Long_Float'Value (V (C2 + 1 .. V'Last));
             end;
+         elsif A = "--walk" then
+            --  secret: start on foot at Scaniabadet, Malmö, looking out over the Sound
+            Cfg.Walk_Start := True;
+            Cfg.Use_Pos := True;
+            Cfg.Pos_Lat := 55.61743;
+            Cfg.Pos_Lon := 12.97445;
+            Cfg.Pos_Hdg := 294.0;
+            Cfg.Air_Ft := 0.0;
          elsif A = "--orbit-rate" then
             Cfg.Orbit_Rate := Long_Float'Value (Next);
          elsif A = "--movie" then

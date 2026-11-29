@@ -69,6 +69,7 @@ package body Scenery is
 
    Runway_Layer : aliased Layer;
    OSM_Layer    : aliased Layer;
+   Landmark_Layer : aliased Layer;     --  hand-modelled landmarks (Gladsaxe mast ...)
 
    --  Øresund Bridge advent lights: one pylon top per Advent Sunday (in OSM_Layer coordinates).
    --  Order seen from the north: 1 left back, 2 left front, 3 right back, 4 right front.
@@ -541,8 +542,10 @@ package body Scenery is
 
    procedure Add_Bridge (L : in out Layer; Pts : LL_Vectors.Vector; Width : Real; Rail : Boolean) is
       Concrete : constant Vec3 := (0.72, 0.72, 0.70);
+      Deck     : constant Vec3 := (0.0, 1.0, 1.0);      --  marker: street-lit concrete (see Lit_FS)
       Steel    : constant Vec3 := (0.55, 0.58, 0.60);
       Since_Pier : Real := 0.0;
+      Since_Lamp : Real := 0.0;
    begin
       for I in 1 .. Natural (Pts.Length) - 1 loop
          declare
@@ -588,13 +591,21 @@ package body Scenery is
                      end loop;
                   end;
                else
-                  Oriented_Box (L, A, B, Width, -1.2, 0.0, Concrete);
+                  Oriented_Box (L, A, B, Width, -1.2, 0.0, Deck);
                   --  parapets
                   declare
                      Rt : constant Vec3 := Normalize (Cross (B - A, (0.0, 0.0, 1.0))) * (Width / 2.0 - 0.3);
+                     Dir : constant Vec3 := Normalize (B - A);
+                     T  : Real := 60.0 - Since_Lamp;
                   begin
-                     Oriented_Box (L, A + Rt, B + Rt, 0.4, 0.0, 1.1, (0.8, 0.8, 0.8));
-                     Oriented_Box (L, A - Rt, B - Rt, 0.4, 0.0, 1.1, (0.8, 0.8, 0.8));
+                     Oriented_Box (L, A + Rt, B + Rt, 0.4, 0.0, 1.1, Deck);
+                     Oriented_Box (L, A - Rt, B - Rt, 0.4, 0.0, 1.1, Deck);
+                     --  street lamps every 60 m on the outer (right-hand) edge, night only
+                     while T <= Seg_Len loop
+                        Vertex (L.Lights, A + Dir * T + Rt + (0.0, 0.0, 11.0), (1.6, 0.5, 0.0), (1.0, 0.82, 0.55));
+                        T := T + 60.0;
+                     end loop;
+                     Since_Lamp := Seg_Len - (T - 60.0);
                   end;
                end if;
                --  piers roughly every 140 m (skipped inside cable-stayed spans)
@@ -665,7 +676,7 @@ package body Scenery is
    function Hand_Modelled (Lat, Lon : Real) return Boolean is (Structures.Near (Lat, Lon, 45.0));
 
    procedure Add_Cable_Stayed (L : in out Layer; S : Span) is
-      Concrete : constant Vec3 := (0.75, 0.75, 0.73);
+      Concrete : constant Vec3 := (1.0, 1.0, 0.0);     --  marker: floodlit concrete (see Lit_FS)
       Cable    : constant Vec3 := (0.85, 0.85, 0.85);
       P1 : constant Vec3 := Local (L, S.P1.Lat, S.P1.Lon, 0.0);
       P2 : constant Vec3 := Local (L, S.P2.Lat, S.P2.Lon, 0.0);
@@ -982,9 +993,107 @@ package body Scenery is
    Fetch_Path : Unbounded_String;     --  file we are waiting for ("" = none)
    Fetch_Next : Ada.Calendar.Time := Ada.Calendar.Clock;
 
+   ------------------------------------------------------------------
+   --  Gladsaxesenderen: 220 m TV mast on Tinghøj, Gladsaxe (ground 49 m, top 267 m
+   --  above sea level).  A 202 m guyed lattice mast in red and white bands with a
+   --  17 m tube mast for the TV antennas on top, white strobes on the top and every 50 m.
+   ------------------------------------------------------------------
+   procedure Build_Gladsaxe (L : in out Layer) is
+      Lat  : constant Real := 55.0 + 44.0 / 60.0 + 5.29 / 3600.0;
+      Lon  : constant Real := 12.0 + 29.0 / 60.0 + 30.4 / 3600.0;
+      Gnd  : constant Real := 47.0;          --  top at 267 m
+      Lat_H : constant Real := 202.0;        --  lattice part
+      Tube_H : constant Real := 18.0;
+      Side : constant Real := 2.6;           --  triangular cross-section, side length
+      R_Leg : constant Real := Side / Sqrt (3.0);
+      Red   : constant Vec3 := (0.78, 0.16, 0.12);
+      White : constant Vec3 := (0.90, 0.90, 0.88);
+      Steel : constant Vec3 := (0.62, 0.63, 0.65);
+      Guy   : constant Vec3 := (0.35, 0.35, 0.37);
+      Bands : constant := 7;                 --  aviation marking
+      Base : constant LatLon := (Lat, Lon);
+      O    : Vec3;
+      Up   : constant Vec3 := (0.0, 0.0, 1.0);
+      function Leg (K : Natural; Z : Real) return Vec3 is
+        (O + (R_Leg * Cos (Real (K) * 2.0 * Pi / 3.0 + Pi / 2.0),
+              R_Leg * Sin (Real (K) * 2.0 * Pi / 3.0 + Pi / 2.0), Z));
+      function Band_Color (Z : Real) return Vec3 is
+        (if Natural (Real'Floor (Z / (Lat_H / Real (Bands)))) mod 2 = 0 then Red else White);
+      procedure Line (A, B : Vec3; C : Vec3) is
+      begin
+         Vertex (L.Lines, A, Up, C);
+         Vertex (L.Lines, B, Up, C);
+      end Line;
+      --  high-intensity white strobes (seen some 70 km away): kind 3, like aircraft lights, mode 8
+      procedure Light (P : Vec3) is
+      begin
+         Vertex (L.Lights, P, (4.0, 3.0, 8.0), (0.95, 0.97, 1.0));
+      end Light;
+      Step : constant Real := 2.0;           --  lattice bay height
+   begin
+      Set_Origin (L, Lat, Lon);
+      O := Local (L, Lat, Lon, Gnd);
+      Structures.Add (Base);                 --  no OSM building at the foot of the mast
+      --  legs: thin boxes per bay, coloured by band
+      declare
+         Z : Real := -4.0;
+      begin
+         while Z < Lat_H loop
+            for K in 0 .. 2 loop
+               Box (L.Objects, Leg (K, Z + Step / 2.0), (0.12, 0.12, Step / 2.0), Band_Color (Real'Max (Z, 0.0)));
+            end loop;
+            --  bracing: horizontals and zig-zag diagonals on the three faces
+            for K in 0 .. 2 loop
+               Line (Leg (K, Z + Step), Leg ((K + 1) mod 3, Z + Step), Band_Color (Real'Max (Z, 0.0)));
+               Line (Leg (K, Z), Leg ((K + 1) mod 3, Z + Step), Band_Color (Real'Max (Z, 0.0)));
+            end loop;
+            Z := Z + Step;
+         end loop;
+      end;
+      --  platform and tube mast with the antenna panels
+      Box (L.Objects, O + (0.0, 0.0, Lat_H + 0.3), (2.2, 2.2, 0.3), Steel);
+      Box (L.Objects, O + (0.0, 0.0, Lat_H + Tube_H / 2.0), (0.6, 0.6, Tube_H / 2.0), White);
+      for K in 0 .. 3 loop
+         declare
+            A : constant Real := Real (K) * Pi / 2.0;
+         begin
+            Box (L.Objects, O + (0.75 * Cos (A), 0.75 * Sin (A), Lat_H + 9.0), (0.15, 0.15, 6.0), Steel);
+         end;
+      end loop;
+      --  guy wires: three directions, four levels, anchored on two rings
+      for K in 0 .. 2 loop
+         declare
+            A   : constant Real := Real (K) * 2.0 * Pi / 3.0 + Pi / 2.0;
+            Dir : constant Vec3 := (Cos (A), Sin (A), 0.0);
+         begin
+            for Lv in 1 .. 4 loop
+               declare
+                  H      : constant Real := Lat_H * Real (Lv) / 4.0 - 4.0;
+                  Radius : constant Real := (if Lv <= 2 then 95.0 else 150.0);
+               begin
+                  Line (Leg (K, H), O + Dir * Radius + (0.0, 0.0, 0.5), Guy);
+               end;
+            end loop;
+            for Ring in 1 .. 2 loop
+               Box (L.Objects, O + Dir * (if Ring = 1 then 95.0 else 150.0), (1.5, 1.5, 0.6), (0.6, 0.6, 0.58));
+            end loop;
+         end;
+      end loop;
+      --  obstruction lights: on the top and every 50 m down the mast (on each leg, facing out),
+      --  all flashing together
+      Light (O + (0.0, 0.0, Lat_H + Tube_H + 1.0));
+      for Lv in 1 .. 4 loop
+         for K in 0 .. 2 loop
+            Light (Leg (K, 50.0 * Real (Lv)) + (Leg (K, 0.0) - O) * 0.4);
+         end loop;
+      end loop;
+      L.Dirty := True;
+   end Build_Gladsaxe;
+
    procedure Load_Scenery (Data_Dir, Cache_Dir : String) is
       Region : constant String := Cache_Dir & "/scenery/oresund.osf";
    begin
+      Build_Gladsaxe (Landmark_Layer);
       Load_OSM_Dir (Data_Dir & "/scenery");          --  hand-made scenery, if any
       Load_OSM_Dir (Cache_Dir & "/scenery");
       if not Exists (Region) then
@@ -1026,12 +1135,19 @@ package body Scenery is
    Lit_FS : constant String :=
      Shaders.Fog_GLSL &
      "uniform vec3 u_sun; uniform vec3 u_sun_color; uniform vec3 u_ambient; uniform vec3 u_tint;" & ASCII.LF &
+     "uniform vec3 u_glow; uniform vec3 u_glow2;" & ASCII.LF &
      "in vec3 v_normal; in vec3 v_color; in vec3 v_world; out vec4 frag;" & ASCII.LF &
      "void main() { vec3 n = normalize(v_normal); if (!gl_FrontFacing) n = -n;" &
      " float d = max(dot(n, u_sun), 0.0);" &
-     --  magenta marks parts painted in the per-object tint (airline tail colours)
-     " vec3 base = (v_color.r > 0.99 && v_color.g < 0.01 && v_color.b > 0.99) ? u_tint : v_color;" &
-     " vec3 c = base * (u_ambient + u_sun_color * d * 0.9);" &
+     --  magenta marks parts painted in the per-object tint (airline tail colours);
+     --  yellow: floodlit concrete (u_glow, the bridge pylons), cyan: street-lit concrete (u_glow2, the deck)
+     " vec3 base = v_color; vec3 emit = vec3(0.0);" &
+     " if (v_color.r > 0.99 && v_color.g < 0.01 && v_color.b > 0.99) base = u_tint;" &
+     " else if (v_color.r > 0.99 && v_color.g > 0.99 && v_color.b < 0.01) { base = vec3(0.75, 0.75, 0.73);" &
+     "   emit = base * u_glow * (0.75 + 0.25 * abs(n.z)); }" &
+     " else if (v_color.r < 0.01 && v_color.g > 0.99 && v_color.b > 0.99) { base = vec3(0.72, 0.72, 0.70);" &
+     "   emit = base * u_glow2; }" &
+     " vec3 c = base * (u_ambient + u_sun_color * d * 0.9) + emit;" &
      " frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
 
    Decal_VS : constant String :=
@@ -1103,7 +1219,8 @@ package body Scenery is
      "void main() { vec4 w = u_model * vec4(a_pos, 1.0); float d = length(w.xyz);" &
      --  a_size.z: blink mode (integer part) and phase (fraction).
      --  0 steady, 1 slow on/off, 2 strobe (double flash), 3 anti-collision beacon (short red flash),
-     --  4/5 rotating airport beacon white/green beam, 6 PAPI unit, 7 sequenced approach flasher
+     --  4/5 rotating airport beacon white/green beam, 6 PAPI unit, 7 sequenced approach flasher,
+     --  8 mast obstruction strobe
      " float mode = floor(a_size.z + 0.001); float ph = a_size.z - mode;" &
      " float f = fract(u_time * 0.8); float blink = 1.0; vec3 col = a_color;" &
      " vec2 to_cam = normalize(-w.xy + vec2(1e-4));" &
@@ -1120,6 +1237,8 @@ package body Scenery is
      "   col = elev > a_color.r ? vec3(1.0, 1.0, 0.95) : vec3(1.0, 0.08, 0.04);" &
      "   blink = smoothstep(0.80, 0.94, dot(normalize(ad.xy), to_cam)); }" &
      " else if (mode == 7.0) blink = step(fract(u_time * 2.0 - ph), 0.06) * 1.5;" &
+     --  8: high-intensity white strobes on a tall mast, all levels together 40 times a minute, day and night
+     " else if (mode == 8.0) blink = step(fract(u_time / 1.5), 0.07) * 1.8;" &
      --  kind 3: aircraft lights, seen from far away at night
      " bool plane = a_size.y > 2.5;" &
      " float bright = plane ? max(u_night, 0.3) : max(u_night, step(1.5, a_size.y));" &
@@ -1227,6 +1346,7 @@ package body Scenery is
          end loop;
       end if;
       Upload_If_Dirty (OSM_Layer);
+      Upload_If_Dirty (Landmark_Layer);
    end Update;
 
    procedure Set_Common (Prog : GLuint) is
@@ -1284,18 +1404,32 @@ package body Scenery is
       Set_Common (Decal_Prog);
       Enable (GL_POLYGON_OFFSET_FILL);
       Polygon_Offset (-2.0, -8.0);
-      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access) loop
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access) loop
          Shaders.Set (Decal_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Decals);
       end loop;
       Disable (GL_POLYGON_OFFSET_FILL);
 
       Set_Common (Lit_Prog);
-      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access) loop
+      --  night lighting of the Øresund Bridge: floodlit pylons (white, blue or red), street-lit deck
+      declare
+         N : constant Real := Night_Factor;
+         P : constant Vec3 :=
+           (case Activity.Bridge_Light is
+               when Activity.White => (1.0, 0.93, 0.80) * 0.75,
+               when Activity.Blue  => (0.12, 0.35, 1.0) * 0.95,
+               when Activity.Red   => (1.0, 0.10, 0.08) * 0.95) * N;
+      begin
+         Shaders.Set (Lit_Prog, "u_glow", Float (P.X), Float (P.Y), Float (P.Z));
+         Shaders.Set (Lit_Prog, "u_glow2", Float (0.30 * N), Float (0.25 * N), Float (0.17 * N));
+      end;
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access) loop
          Shaders.Set (Lit_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Objects);
          Draw (L.M_Lines, GL_LINES);
       end loop;
+      Shaders.Set (Lit_Prog, "u_glow", 0.0, 0.0, 0.0);
+      Shaders.Set (Lit_Prog, "u_glow2", 0.0, 0.0, 0.0);
       Draw_Socks;
    end Draw;
 
@@ -1364,7 +1498,7 @@ package body Scenery is
       Enable (GL_BLEND);
       Blend_Func (GL_ONE, GL_ONE);
       Depth_Mask (GL_FALSE);
-      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access) loop
+      for L of Layer_Ptrs'(OSM_Layer'Access, Runway_Layer'Access, Landmark_Layer'Access) loop
          Shaders.Set (Light_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Lights, GL_POINTS);
       end loop;
