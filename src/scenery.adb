@@ -76,6 +76,11 @@ package body Scenery is
    type Advent_Index is range 1 .. 4;
    Advent_B : array (Advent_Index) of Builder;
    Advent_M : array (Advent_Index) of Mesh;
+   --  floodlight glow along the pylon legs, one mesh per colour (seen from far away at night)
+   Pylon_B : array (Activity.Bridge_Colour) of Builder;
+   Pylon_M : array (Activity.Bridge_Colour) of Mesh;
+   Pylon_Colour : constant array (Activity.Bridge_Colour) of Vec3 :=
+     ((0.30, 0.28, 0.24), (0.05, 0.12, 0.40), (0.40, 0.04, 0.03));
    Advent_Lit : Natural := 0;
    type Layer_Ptr is access all Layer;
    type Layer_Ptrs is array (Positive range <>) of Layer_Ptr;
@@ -711,6 +716,11 @@ package body Scenery is
                         end;
                      end loop;
                      Vertex (L.Lights, Base + Up * (S.Pylon_H + 1.0), (2.0, 1.0, 1.0), (1.0, 0.1, 0.05));
+                     for K in 1 .. Natural (S.Pylon_H / 6.0) loop
+                        for C in Activity.Bridge_Colour loop
+                           Vertex (Pylon_B (C), Base + Up * (6.0 * Real (K)), (5.0, 0.5, 0.0), Pylon_Colour (C));
+                        end loop;
+                     end loop;
                      --  advent candle on top of this leg.  Seen from the north (looking south),
                      --  left = east and front = north.
                      declare
@@ -1147,8 +1157,11 @@ package body Scenery is
      "   emit = base * u_glow * (0.75 + 0.25 * abs(n.z)); }" &
      " else if (v_color.r < 0.01 && v_color.g > 0.99 && v_color.b > 0.99) { base = vec3(0.72, 0.72, 0.70);" &
      "   emit = base * u_glow2; }" &
-     " vec3 c = base * (u_ambient + u_sun_color * d * 0.9) + emit;" &
-     " frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
+     " vec3 c = base * (u_ambient + u_sun_color * d * 0.9);" &
+     --  lights carry through the haze much further than lit surfaces
+     " float dist = length(v_world);" &
+     " float t = exp(-pow(dist / (u_fog_dist * 2.5), 1.6) * 3.0);" &
+     " frag = vec4(apply_fog(c, dist) + emit * t, 1.0); }";
 
    Decal_VS : constant String :=
      "layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_uvk; layout(location=2) in vec3 a_info;" &
@@ -1340,6 +1353,10 @@ package body Scenery is
       end if;
       Upload_If_Dirty (Runway_Layer);
       if OSM_Layer.Dirty and GL_Ready then
+         for C in Activity.Bridge_Colour loop
+            Upload (Pylon_B (C), Pylon_M (C));
+            Clear (Pylon_B (C));
+         end loop;
          for K in Advent_Index loop
             Upload (Advent_B (K), Advent_M (K));
             Clear (Advent_B (K));
@@ -1416,7 +1433,7 @@ package body Scenery is
          N : constant Real := Night_Factor;
          P : constant Vec3 :=
            (case Activity.Bridge_Light is
-               when Activity.White => (1.0, 0.93, 0.80) * 0.75,
+               when Activity.White => (1.0, 0.93, 0.80) * 0.9,
                when Activity.Blue  => (0.12, 0.35, 1.0) * 0.95,
                when Activity.Red   => (1.0, 0.10, 0.08) * 0.95) * N;
       begin
@@ -1502,6 +1519,8 @@ package body Scenery is
          Shaders.Set (Light_Prog, "u_model", Model_Of (L.all));
          Draw (L.M_Lights, GL_POINTS);
       end loop;
+      Shaders.Set (Light_Prog, "u_model", Model_Of (OSM_Layer));
+      Draw (Pylon_M (Activity.Bridge_Light), GL_POINTS);
       --  advent candles (Advent_Candles already applies the 15:00 - 08:00 burning time)
       if Advent_Lit > 0 then
          Shaders.Set (Light_Prog, "u_model", Model_Of (OSM_Layer));
