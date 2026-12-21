@@ -122,6 +122,8 @@ The simulation pauses while a dialog is open. Alt+letter opens the menus.
 
 ![Animation: the julgransflygning takes off from Ronneby and forms the Christmas tree, seen in the formation view](docs/images/julgran_takeoff.webp)
 
+[Video: the take-off and join-up at normal speed (MP4, 55 s)](docs/videos/julgran_takeoff.mp4)
+
 **Julgransflygning** (Christmas tree flight). In December, Swedish fighters fly
 over the cities in the shape of a Christmas tree. Here eleven Gripen-class
 fighters fly this year's round with all lights on: from Ronneby over Bornholm,
