@@ -1560,6 +1560,10 @@ package body Sim is
             AT_Toggle;
          elsif Is_Char ('d') then
             AP_Approach;
+         elsif K = GDK_Return and then Atc_Flight.Active then
+            Atc_Flight.Talk;              --  read back, or send the request
+         elsif K = GDK_Tab and then Atc_Flight.Active then
+            Atc_Flight.Next_Request;
          elsif K = GDK_F4 then
             if Voice.Last = "" then
                Flash ("No call from the flight controller yet");

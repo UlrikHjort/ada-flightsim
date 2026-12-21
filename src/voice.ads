@@ -31,10 +31,17 @@
 --    voice=on|off
 --    piper=/path/to/piper            (else: on the PATH, ~/.local/bin, ~/piper, ~/prg/piper)
 --    model=/path/to/voice.onnx       (else: ~/.local/share/piper, a female English voice first)
+--    pilot_model=/path/to/voice.onnx (your own side of the radio; else a male voice if installed)
+--  Other aircraft on the frequency get the remaining English voices in
+--  ~/.local/share/piper (male ones first), each at its own pace.
 package Voice is
 
-   procedure Say (Text : String);
-   procedure Repeat;                     --  the last call again
+   --  who is talking: the controller, you (read-backs and requests), or
+   --  another aircraft on the frequency
+   type Speaker_Id is (Controller, Pilot, Other_1, Other_2, Other_3);
+
+   procedure Say (Text : String; Who : Speaker_Id := Controller);
+   procedure Repeat;                     --  the controller's last call again
    function Last return String;
 
    function Enabled return Boolean;
@@ -44,5 +51,5 @@ package Voice is
    procedure Shutdown;                   --  removes the temporary audio file
 
    --  one call through the radio into a WAV file (44.1 kHz), for listening tests
-   procedure Render_To_File (Text, Path : String);
+   procedure Render_To_File (Text, Path : String; Who : Speaker_Id := Controller);
 end Voice;

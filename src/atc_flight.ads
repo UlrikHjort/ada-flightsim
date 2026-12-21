@@ -58,6 +58,12 @@ package Atc_Flight is
    function Assigned_Ft return Long_Float;
    function Target_Kt (P : Aircraft.State) return Long_Float;
 
+   --  talking back.  Enter: read back the clearance the controller waits
+   --  for, or else send the request chosen with Tab (descent, direct to the
+   --  point after the next, a higher or lower level, another runway)
+   procedure Talk;
+   procedure Next_Request;
+
    --  messages for the screen, "" if none; cleared when read
    function Take_Message return String;
 

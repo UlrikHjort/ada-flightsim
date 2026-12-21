@@ -260,11 +260,28 @@ package body Atc_Flight is
 
    Msg : Unbounded_String;
 
-   procedure Call (Display, Spoken : String) is
+   --  talking back: the read-back the controller waits for ("" none), the
+   --  seconds it has waited, and how often it had to ask
+   Pending_RB  : Unbounded_String;
+   RB_Wait     : Real := 0.0;
+   RB_Asked    : Natural := 0;
+   Missed_RB   : Natural := 0;
+   Clearance_Read : Boolean := False;
+
+   --  requests: chosen with Tab, sent with Enter
+   type Request is (Req_None, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway);
+   Chosen_Req : Request := Req_None;
+   Reply_To   : Request := Req_None;     --  sent, the answer still to come
+   Reply_Wait : Real := 0.0;
+
+   procedure Call (Display, Spoken : String; Readback : String := "") is
    begin
       Msg := To_Unbounded_String (Display);
       Voice.Say (Spoken);
       Since_Call := 0.0;
+      Pending_RB := To_Unbounded_String (Readback);
+      RB_Wait := 0.0;
+      RB_Asked := 0;
    end Call;
 
    function Take_Message return String is
@@ -334,7 +351,7 @@ package body Atc_Flight is
                  else (if D_M < 60_000.0 then 2_500.0 else 4_500.0));
       end if;
       declare
-         K : Integer := Integer (Clamp (D_M / 1000.0 * 100.0, 8_000.0, Prof.Ceiling_Ft) / 1000.0);
+         K : Integer := Integer (Clamp (D_M / 1000.0 * 70.0, 8_000.0, Prof.Ceiling_Ft) / 1000.0);
       begin
          if (K mod 2 = 1) /= East then
             K := (if Real (K + 1) * 1000.0 <= Prof.Ceiling_Ft then K + 1 else K - 1);
@@ -424,11 +441,11 @@ package body Atc_Flight is
    --  the final course on the side the aircraft comes from, the final fix on
    --  the centre line (10 nm out; light aircraft 5 nm), then the threshold
    ------------------------------------------------------------------
-   procedure Build_Approach is
+   procedure Build_Approach (Runway : String := "") is
       Lat, Lon, Elev, Hdg : Real;
       Chosen : Unbounded_String;
    begin
-      Airports.Runway_Start (Dest_I, "", Weather.Current.Wind_From, Lat, Lon, Elev, Hdg, Chosen);
+      Airports.Runway_Start (Dest_I, Runway, Weather.Current.Wind_From, Lat, Lon, Elev, Hdg, Chosen);
       Thr_Lat := Lat;
       Thr_Lon := Lon;
       Thr_Crs := Hdg;
@@ -593,6 +610,11 @@ package body Atc_Flight is
       Go_Arounds := 0;
       Touched := False;
       Score := 0;
+      Pending_RB := Null_Unbounded_String;
+      Missed_RB := 0;
+      Clearance_Read := False;
+      Chosen_Req := Req_None;
+      Reply_To := Req_None;
       Msg := Null_Unbounded_String;
       Active := True;
    end Start;
@@ -630,7 +652,8 @@ package body Atc_Flight is
             Call ("Descend to " & Alt_Shown (Int_Ft) & ", expect " & (if Has_ILS then "ILS" else "visual")
                   & " approach runway " & To_String (Rwy),
                   CS & ", descend to " & Alt_Said (Int_Ft) & ", expect " & (if Has_ILS then "I L S" else "visual")
-                  & " approach runway " & Spell (To_String (Rwy)) & ".");
+                  & " approach runway " & Spell (To_String (Rwy)) & ".",
+            "Descend to " & Alt_Said (Int_Ft) & ", expect runway " & Spell (To_String (Rwy)));
             return;
          end if;
          Target := Target + 1;
@@ -648,12 +671,14 @@ package body Atc_Flight is
                      Call ("Passing " & To_String (B.Ident) & ". Direct " & To_String (Nx.Ident) & " "
                            & To_String (Nx.Name) & ", heading " & Three (Steer) & ", " & Km (Dist_To (Target)) & " km",
                            CS & ", passing " & To_String (B.Name) & ", proceed direct " & To_String (Nx.Name)
-                           & ", heading " & Spoken_Heading (Steer) & ", " & Km (Dist_To (Target)) & " kilometres.");
+                           & ", heading " & Spoken_Heading (Steer) & ", " & Km (Dist_To (Target)) & " kilometres.",
+            "Direct " & To_String (Nx.Name) & ", heading " & Spoken_Heading (Steer));
                   end if;
                   Tune_Next;
                when Downwind =>
                   Call ("Turn " & Side & " heading " & Three (Steer) & ", downwind",
-                        CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ".");
+                        CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ".",
+            "Heading " & Spoken_Heading (Steer));
                when IAF =>
                   --  the approach clearance; the radio on the ILS, the autopilot armed
                   Phase := Approach;
@@ -679,13 +704,194 @@ package body Atc_Flight is
                         & To_String (Rwy) & (if Has_ILS then "  (NAV1: " & Nav.Label (ILS) & ")" else ""),
                         CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ", maintain "
                         & Alt_Said (Int_Ft) & " until established, cleared " & (if Has_ILS then "I L S" else "visual")
-                        & " approach runway " & Spell (To_String (Rwy)) & ".");
+                        & " approach runway " & Spell (To_String (Rwy)) & ".",
+            "Heading " & Spoken_Heading (Steer) & ", cleared " & (if Has_ILS then "I L S" else "visual") & " approach runway " & Spell (To_String (Rwy)));
                when others =>
                   null;
             end case;
          end;
       end;
    end Check_Points;
+
+   --  how far out to start down: to the intercept altitude at the autopilot's rate, plus 25 km
+   function Descent_Dist (P : Aircraft.State) return Real is
+      To_Lose  : constant Real := Real'Max (0.0, P.Alt / 0.3048 - (Dest.Elev_M / 0.3048 + 3_000.0));
+      Gs_M_Min : constant Real := Real'Max (P.GS_Kt, 100.0) * 0.514_444 * 60.0;
+   begin
+      return To_Lose / Prof.VS_Fpm * Gs_M_Min + 25_000.0;
+   end Descent_Dist;
+
+   procedure Start_Descent (Runway : String := "") is
+   begin
+      Build_Approach (Runway);
+      Phase := Descent;
+      Assigned := Int_Ft;
+      Call (Place (Dest) & " approach: descend to " & Alt_Shown (Int_Ft) & ", QNH "
+            & I (Weather.Current.QNH_HPa) & ", expect " & (if Has_ILS then "ILS" else "visual")
+            & " runway " & To_String (Rwy) & ". Heading " & Three (Steer_Heading)
+            & (if Pts (Target).Kind = Downwind then " for downwind" else ""),
+            CS & ", " & Place (Dest) & " approach, descend to " & Alt_Said (Int_Ft) & ", Q N H "
+            & Spell (I (Weather.Current.QNH_HPa)) & ", expect " & (if Has_ILS then "I L S" else "visual")
+            & " approach runway " & Spell (To_String (Rwy)) & ". Turn heading "
+            & Spoken_Heading (Steer_Heading) & ".",
+            "Descend to " & Alt_Said (Int_Ft) & ", Q N H " & Spell (I (Weather.Current.QNH_HPa)) & ", runway "
+            & Spell (To_String (Rwy)) & ", heading " & Spoken_Heading (Steer_Heading));
+   end Start_Descent;
+
+   --  the next runway end at the destination after the one in use
+   function Other_Runway return String is
+      A : constant Airports.Airport := Dest;
+      First : Unbounded_String;
+      Take  : Boolean := False;
+   begin
+      if A.First_Rwy = 0 then
+         return "";
+      end if;
+      for K in A.First_Rwy .. A.Last_Rwy loop
+         declare
+            type Two is array (1 .. 2) of Airports.Runway_End;
+            Ends : constant Two := (Airports.All_Runways (K).Le, Airports.All_Runways (K).He);
+         begin
+            for E of Ends loop
+               if Length (First) = 0 then
+                  First := E.Ident;
+               end if;
+               if Take then
+                  return To_String (E.Ident);
+               end if;
+               Take := E.Ident = Rwy;
+            end loop;
+         end;
+      end loop;
+      return (if First = Rwy then "" else To_String (First));
+   end Other_Runway;
+
+   ------------------------------------------------------------------
+   --  requests (Tab picks, Enter sends) and the controller's answers
+   ------------------------------------------------------------------
+
+   Level_Step : constant := 2_000.0;      --  keeps odd/even for the direction
+   function Higher_Level return Real is (Cruise_Ft + Level_Step);
+   function Lower_Level return Real is (Cruise_Ft - Level_Step);
+
+   function Possible (R : Request) return Boolean is
+     (case R is
+         when Req_None    => True,
+         when Req_Descent => Phase = Enroute,
+         when Req_Direct  => Phase in Climb_Out .. Enroute and then Target < N_Pts
+                               and then Pts (Target).Kind = Fix,
+         when Req_Higher  => Phase = Enroute and then Said_Departure and then Higher_Level <= Prof.Ceiling_Ft,
+         when Req_Lower   => Phase = Enroute and then Said_Departure
+                               and then Lower_Level >= (if Prof.Light or else Prof.Heli then 1_500.0 else 4_000.0),
+         when Req_Runway  => Phase = Descent and then Approach_Built and then Other_Runway /= "");
+
+   function Req_Shown (R : Request) return String is
+     (case R is
+         when Req_None    => "",
+         when Req_Descent => "descent",
+         when Req_Direct  => "direct " & To_String (Pts (Integer'Min (Target + 1, N_Pts)).Ident),
+         when Req_Higher  => "higher, " & Alt_Shown (Higher_Level),
+         when Req_Lower   => "lower, " & Alt_Shown (Lower_Level),
+         when Req_Runway  => "runway " & Other_Runway);
+
+   function Req_Said (R : Request) return String is
+     (case R is
+         when Req_None    => "",
+         when Req_Descent => "descent",
+         when Req_Direct  => "direct " & To_String (Pts (Integer'Min (Target + 1, N_Pts)).Name),
+         when Req_Higher  => Alt_Said (Higher_Level),
+         when Req_Lower   => Alt_Said (Lower_Level),
+         when Req_Runway  => "runway " & Spell (Other_Runway));
+
+   --  the controller you are talking to now
+   function Facility return String is
+     (case Phase is
+         when Ground | Climb_Out => Place (Dep) & (if Phase = Ground then " tower" else " departure"),
+         when Enroute => (if Said_Handoff then Control_Name (To_String (Dep.Country))
+                          else Place (Dep) & " departure"),
+         when Descent | Approach => Place (Dest) & " approach",
+         when others => Place (Dest) & " tower");
+
+   procedure Answer (R : Request; P : Aircraft.State) is
+   begin
+      if not Possible (R) then
+         return;                           --  too late: things have moved on
+      end if;
+      case R is
+         when Req_Descent =>
+            declare
+               Early : constant Real := Remaining - Descent_Dist (P);
+            begin
+               if Early < 60_000.0 then
+                  Start_Descent;
+               else
+                  Call ("Unable, expect descent in " & Km (Early) & " km",
+                        CS & ", unable, expect descent in " & Km (Early) & " kilometres.");
+               end if;
+            end;
+         when Req_Direct =>
+            Target := Target + 1;
+            Info_Band := -1;
+            Tune_Next;
+            Call ("Cleared direct " & To_String (Pts (Target).Ident) & ", heading " & Three (Steer_Heading),
+                  CS & ", cleared direct " & To_String (Pts (Target).Name) & ", heading "
+                  & Spoken_Heading (Steer_Heading) & ".",
+                  "Direct " & To_String (Pts (Target).Name) & ", heading " & Spoken_Heading (Steer_Heading));
+         when Req_Higher | Req_Lower =>
+            declare
+               L  : constant Real := (if R = Req_Higher then Higher_Level else Lower_Level);
+               Up : constant String := (if R = Req_Higher then "limb" else "escend");
+            begin
+               Cruise_Ft := L;
+               Assigned := L;
+               Call ((if R = Req_Higher then "C" else "D") & Up & " " & Alt_Shown (L),
+                     CS & ", " & (if R = Req_Higher then "c" else "d") & Up & " " & Alt_Said (L) & ".",
+                     (if R = Req_Higher then "C" else "D") & Up & " " & Alt_Said (L));
+            end;
+         when Req_Runway =>
+            Start_Descent (Other_Runway);
+         when Req_None =>
+            null;
+      end case;
+   end Answer;
+
+   procedure Talk is
+   begin
+      if not Active or else Phase in Landed | Crashed then
+         return;
+      end if;
+      if Length (Pending_RB) > 0 then
+         Voice.Say (To_String (Pending_RB) & ", " & CS & ".", Voice.Pilot);
+         Msg := "You: " & Pending_RB;
+         if Phase = Ground and then Said_Clearance and then not Said_Takeoff then
+            Clearance_Read := True;
+         end if;
+         Pending_RB := Null_Unbounded_String;
+      elsif Chosen_Req /= Req_None and then Possible (Chosen_Req) and then Reply_To = Req_None then
+         Voice.Say (Facility & ", " & CS & ", request " & Req_Said (Chosen_Req) & ".", Voice.Pilot);
+         Msg := U ("You: request " & Req_Shown (Chosen_Req));
+         Reply_To := Chosen_Req;
+         Reply_Wait := 5.0;
+         Chosen_Req := Req_None;
+      else
+         Msg := U ("Nothing to read back. Tab picks a request");
+      end if;
+   end Talk;
+
+   procedure Next_Request is
+      R : Request := Chosen_Req;
+   begin
+      if not Active then
+         return;
+      end if;
+      for K in 1 .. Request'Pos (Request'Last) + 1 loop
+         R := (if R = Request'Last then Request'First else Request'Succ (R));
+         exit when R /= Req_None and then Possible (R);
+      end loop;
+      Chosen_Req := (if Possible (R) then R else Req_None);
+      Msg := U (if Chosen_Req = Req_None then "No request fits now"
+                else "Request " & Req_Shown (Chosen_Req) & ": Enter sends it, Tab the next");
+   end Next_Request;
 
    ------------------------------------------------------------------
    --  the controller: clearances, hand-offs and corrections
@@ -698,6 +904,38 @@ package body Atc_Flight is
       VS    : constant Real := -P.V_NED.Z * 196.85;
    begin
       Since_Call := Since_Call + Dt;
+      --  waiting for a read-back: ask for it (twice), then give up
+      if Length (Pending_RB) > 0 then
+         RB_Wait := RB_Wait + Dt;
+         if RB_Wait > 15.0 and then Since_Call > 8.0 then
+            if RB_Asked < 2 then
+               RB_Asked := RB_Asked + 1;
+               Missed_RB := Missed_RB + 1;
+               RB_Wait := 0.0;
+               Since_Call := 0.0;
+               Msg := U ("ATC waits for your read-back: Enter");
+               Voice.Say (CS & ", read back.");
+               return;
+            end if;
+            Pending_RB := Null_Unbounded_String;
+         end if;
+      end if;
+      --  the answer to a request, a few seconds after it
+      if Reply_To /= Req_None then
+         Reply_Wait := Reply_Wait - Dt;
+         if Reply_Wait <= 0.0 and then Since_Call > 3.0 then
+            declare
+               R : constant Request := Reply_To;
+            begin
+               Reply_To := Req_None;
+               Answer (R, P);
+               return;
+            end;
+         end if;
+      end if;
+      if Chosen_Req /= Req_None and then not Possible (Chosen_Req) then
+         Chosen_Req := Req_None;
+      end if;
       case Phase is
          when Ground =>
             if not Said_Clearance and then Clock > 3.0 then
@@ -707,13 +945,19 @@ package body Atc_Flight is
                      & Alt_Shown (Initial_Ft) & ", squawk " & To_String (Squawk),
                      CS & ", " & Place (Dep) & " delivery, cleared to " & Place (Dest) & " " & Via_Said
                      & ", departure runway " & Spell (To_String (Dep_Rwy)) & ", climb " & Alt_Said (Initial_Ft)
-                     & ", squawk " & Spell (To_String (Squawk)) & ".");
-            elsif Said_Clearance and then not Said_Takeoff and then Clock > 16.0 then
+                     & ", squawk " & Spell (To_String (Squawk)) & ".",
+            "Cleared to " & Place (Dest) & " " & Via_Said & ", runway " & Spell (To_String (Dep_Rwy))
+            & ", climb " & Alt_Said (Initial_Ft) & ", squawk " & Spell (To_String (Squawk)));
+               Clearance_Read := False;
+            elsif Said_Clearance and then not Said_Takeoff and then Clock > 16.0 and then Since_Call > 5.0
+              and then (Clearance_Read or else Clock > 45.0)
+            then
                Said_Takeoff := True;
                Call (Place (Dep) & " tower: runway " & To_String (Dep_Rwy) & ", " & Wind_Shown
                      & ", cleared for take-off",
                      CS & ", " & Place (Dep) & " tower, runway " & Spell (To_String (Dep_Rwy)) & ", "
-                     & Wind_Said & ", cleared for take-off.");
+                     & Wind_Said & ", cleared for take-off.",
+            "Cleared for take-off runway " & Spell (To_String (Dep_Rwy)));
             end if;
             return;
 
@@ -726,7 +970,8 @@ package body Atc_Flight is
                      & To_String (Pts (Target).Ident) & ", heading " & Three (Steer),
                      CS & ", " & Place (Dep) & " departure, radar contact. Climb " & Alt_Said (Cruise_Ft)
                      & ", proceed direct " & To_String (Pts (Target).Name) & ", heading "
-                     & Spoken_Heading (Steer) & ".");
+                     & Spoken_Heading (Steer) & ".",
+            "Climb " & Alt_Said (Cruise_Ft) & ", direct " & To_String (Pts (Target).Name) & ", heading " & Spoken_Heading (Steer));
                Tune_Next;
             end if;
             return;
@@ -739,7 +984,8 @@ package body Atc_Flight is
                Said_Handoff := True;
                Handoff_Wait := 9.0;
                Call ("Contact " & Control_Name (To_String (Dep.Country)),
-                     CS & ", contact " & Control_Name (To_String (Dep.Country)) & ", good day.");
+                     CS & ", contact " & Control_Name (To_String (Dep.Country)) & ", good day.",
+            Control_Name (To_String (Dep.Country)) & ", good day");
                return;
             end if;
             if Handoff_Wait >= 0.0 then
@@ -755,26 +1001,10 @@ package body Atc_Flight is
                end if;
             end if;
             --  top of descent: down to the intercept altitude at the autopilot's rate
-            declare
-               To_Lose : constant Real := Real'Max (0.0, Alt_P - (Dest.Elev_M / 0.3048 + 3_000.0));
-               Gs_M_Min : constant Real := Real'Max (P.GS_Kt, 100.0) * 0.514_444 * 60.0;
-               Desc_D : constant Real := To_Lose / Prof.VS_Fpm * Gs_M_Min + 25_000.0;
-            begin
-               if Remaining <= Desc_D and then Since_Call > 6.0 then
-                  Build_Approach;
-                  Phase := Descent;
-                  Assigned := Int_Ft;
-                  Call (Place (Dest) & " approach: descend to " & Alt_Shown (Int_Ft) & ", QNH "
-                        & I (Weather.Current.QNH_HPa) & ", expect " & (if Has_ILS then "ILS" else "visual")
-                        & " runway " & To_String (Rwy) & ". Heading " & Three (Steer_Heading)
-                        & (if Pts (Target).Kind = Downwind then " for downwind" else ""),
-                        CS & ", " & Place (Dest) & " approach, descend to " & Alt_Said (Int_Ft) & ", Q N H "
-                        & Spell (I (Weather.Current.QNH_HPa)) & ", expect " & (if Has_ILS then "I L S" else "visual")
-                        & " approach runway " & Spell (To_String (Rwy)) & ". Turn heading "
-                        & Spoken_Heading (Steer_Heading) & ".");
-                  return;
-               end if;
-            end;
+            if Remaining <= Descent_Dist (P) and then Since_Call > 6.0 then
+               Start_Descent;
+               return;
+            end if;
             --  where to and how far, every 50 km
             declare
                Band : constant Integer := Integer (Real'Floor (Dist_To (Target) / 50_000.0));
@@ -800,7 +1030,8 @@ package body Atc_Flight is
                Phase := Final;
                Call (Place (Dest) & " tower: runway " & To_String (Rwy) & ", " & Wind_Shown & ", cleared to land",
                      CS & ", " & Place (Dest) & " tower, runway " & Spell (To_String (Rwy)) & ", " & Wind_Said
-                     & ", cleared to land.");
+                     & ", cleared to land.",
+            "Cleared to land runway " & Spell (To_String (Rwy)));
                return;
             end if;
 
@@ -810,7 +1041,8 @@ package body Atc_Flight is
          when Final =>
             if not Said_Gear and then Thr_Dist < 7_000.0 and then P.AGL < 450.0 and then P.Gear_Pos < 0.5 then
                Said_Gear := True;
-               Call ("Check gear down", CS & ", check gear down.");
+               Call ("Check gear down", CS & ", check gear down.",
+            "Gear down");
             end if;
             return;
 
@@ -833,18 +1065,21 @@ package body Atc_Flight is
          Off_Hdg_T := 0.0;
          Corrections := Corrections + 1;
          Call ("Turn " & Side & " heading " & Three (Steer),
-               CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ".");
+               CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ".",
+            "Heading " & Spoken_Heading (Steer));
       elsif Off_Alt_T > 12.0 and then Since_Call > 25.0 then
          Off_Alt_T := 0.0;
          Corrections := Corrections + 1;
          Call ((if Alt_P < Assigned then "Climb" else "Descend") & " and maintain " & Alt_Shown (Assigned),
                CS & ", " & (if Alt_P < Assigned then "climb" else "descend") & " and maintain "
-               & Alt_Said (Assigned) & ".");
+               & Alt_Said (Assigned) & ".",
+            (if Alt_P < Assigned then "Climb" else "Descend") & " and maintain " & Alt_Said (Assigned));
       elsif Off_Spd_T > 15.0 and then Since_Call > 25.0 then
          Off_Spd_T := 0.0;
          Corrections := Corrections + 1;
          Call ("Reduce speed to 250 kt below FL100",
-               CS & ", reduce speed two five zero knots.");
+               CS & ", reduce speed two five zero knots.",
+            "Speed two five zero knots");
       end if;
    end Controller;
 
@@ -859,7 +1094,8 @@ package body Atc_Flight is
       Phase := Descent;
       Assigned := Int_Ft;
       Call ("Go around: climb " & Alt_Shown (Int_Ft) & ", fly runway heading, then the vectors again",
-            CS & ", go around. Climb " & Alt_Said (Int_Ft) & ", fly runway heading.");
+            CS & ", go around. Climb " & Alt_Said (Int_Ft) & ", fly runway heading.",
+            "Going around, climb " & Alt_Said (Int_Ft));
    end Go_Around;
 
    procedure Landing (P : Aircraft.State; Was_Ground : Boolean) is
@@ -888,7 +1124,7 @@ package body Atc_Flight is
                                     elsif Td_Sink > 240.0 then 5 else 0);
             Pts_Lost := Pts_Lost + (if abs Td_Cross > 15.0 then 20 elsif abs Td_Cross > 7.0 then 8 else 0);
             Pts_Lost := Pts_Lost + (if Td_Along < 100.0 or else Td_Along > 900.0 then 15 else 0);
-            Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds;
+            Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds + 3 * Missed_RB;
             Score := Integer'Max (0, 100 - Pts_Lost);
          end;
          Call ("Landed at " & Place (Dest) & ". Score" & Score'Image & "/100",
@@ -998,13 +1234,33 @@ package body Atc_Flight is
             case Phase is
                when Landed =>
                   return "Flight " & I (Td_Time / 60.0) & " min," & Corrections'Image & " corrections,"
-                    & Go_Arounds'Image & " go-arounds.  Score" & Score'Image & "/100.  R flies it again";
-               when Crashed | Ground =>
+                    & Go_Arounds'Image & " go-arounds," & Missed_RB'Image & " read-backs missed.  Score"
+                    & Score'Image & "/100.  R flies it again";
+               when Crashed =>
                   return "";
+               when Ground =>
+                  return (if Said_Clearance then "Cleared " & Alt_Shown (Initial_Ft) & ", squawk "
+                          & To_String (Squawk) else "Wait for the clearance");
                when others =>
                   return "Cleared " & Alt_Shown (Assigned) & ", " & I (Real'Rounding (Cur_Target_Kt / 5.0) * 5.0)
                     & " kt      now " & I (Round100 (Cur_Alt_Ft)) & " ft, " & I (Cur_Kt) & " kt";
             end case;
+         when 4 =>
+            if Phase in Landed | Crashed then
+               return "";
+            elsif Length (Pending_RB) > 0 then
+               return "Enter: read back  (""" & To_String (Pending_RB) & """)";
+            elsif Reply_To /= Req_None then
+               return "Request " & Req_Shown (Reply_To) & " sent, ATC answers shortly";
+            elsif Chosen_Req /= Req_None then
+               return "Enter: request " & Req_Shown (Chosen_Req) & "   (Tab: the next request)";
+            end if;
+            for R in Req_Descent .. Request'Last loop
+               if Possible (R) then
+                  return "Tab: requests to ATC";
+               end if;
+            end loop;
+            return " ";
          when others =>
             return "";
       end case;

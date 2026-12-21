@@ -42,5 +42,9 @@ begin
       Voice.Render_To_File (Calls (K).all, Dir & "/radio-" & Integer'Image (K) (2 .. Integer'Image (K)'Last) & ".wav");
       Put_Line ("  " & Dir & "/radio-" & Integer'Image (K) (2 .. Integer'Image (K)'Last) & ".wav");
    end loop;
+   --  your own read-back, in the pilot's voice
+   Voice.Render_To_File ("Descend to three thousand one hundred feet, Q N H one zero one three, runway zero three,"
+                         & " Oresund one two three.", Dir & "/radio-pilot.wav", Voice.Pilot);
+   Put_Line ("  " & Dir & "/radio-pilot.wav (pilot)");
    Voice.Shutdown;
 end Radio_Test;

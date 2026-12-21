@@ -52,11 +52,14 @@ procedure Atc_Test is
    Lat, Lon, Elev, Hdg : Real;
    Chosen : Unbounded_String;
    AP_On, Captured, AP_Off : Boolean := False;
-   Heard : array (1 .. 7) of Boolean := (others => False);
-   Keys  : constant array (1 .. 7) of access constant String :=
+   Heard : array (1 .. 9) of Boolean := (others => False);
+   Keys  : constant array (1 .. 9) of access constant String :=
      (new String'("delivery"), new String'("cleared for take-off"), new String'("departure: radar contact"),
       new String'("approach: descend"), new String'("approach runway"), new String'("cleared to land"),
-      new String'("Landed at"));
+      new String'("Landed at"), new String'("You: request higher"), new String'("Climb FL1"));
+   RB_Delay : Real := 0.0;
+   Asked    : Boolean := False;
+   Readbacks : Natural := 0;
    Off_Dist, Off_Cross : Real := 0.0;
    E0, P0 : Real := 0.0;                 --  elevator and pitch when the autopilot lets go
    procedure Check (Ok : Boolean; What : String) is
@@ -95,6 +98,26 @@ begin
          end if;
       end;
       exit when Has (Atc_Flight.Status (1), "landed") or else S.Crashed;
+      --  read back each clearance 3 s after it (Enter)
+      if Has (Atc_Flight.Status (4), "Enter: read back") then
+         RB_Delay := RB_Delay + Dt;
+         if RB_Delay > 3.0 then
+            Atc_Flight.Talk;
+            Readbacks := Readbacks + 1;
+            RB_Delay := 0.0;
+         end if;
+      else
+         RB_Delay := 0.0;
+      end if;
+      --  in the climb: ask for a higher level (Tab until it is offered, Enter)
+      if not Asked and then T > 240.0 and then Has (Atc_Flight.Status (4), "Tab:") then
+         for K in 1 .. 6 loop
+            Atc_Flight.Next_Request;
+            exit when Has (Atc_Flight.Status (4), "request higher");
+         end loop;
+         Atc_Flight.Talk;
+         Asked := True;
+      end if;
       --  the pilot
       if not AP_On then
          --  take-off: full power after the take-off clearance, rotate at 150 kt
@@ -194,6 +217,8 @@ begin
    Check (AP_Off and then Off_Dist < 3_000.0 and then abs Off_Cross < 30.0,
           "on the centre line at 100 ft");
    Check (Has (Atc_Flight.Status (3), " 0 corrections"), "no corrections for the autopilot");
+   Check (Has (Atc_Flight.Status (3), " 0 read-backs missed") and then Readbacks >= 8,
+          "every clearance read back (" & Img (Real (Readbacks)) & " )");
    Atc_Flight.Stop;
 
    --  the ready-made flights: each must plan, with a clearance

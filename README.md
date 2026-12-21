@@ -153,7 +153,9 @@ and the trunk is last.
   `~/.local/share/piper`), else by
   [espeak-ng](https://github.com/espeak-ng/espeak-ng) (`sudo apt install
   espeak-ng`). `~/.config/ada-flightsim/voice.cfg` can name the Piper program
-  (`piper=...`) and voice (`model=.../voice.onnx`). The calls come over the
+  (`piper=...`) and voice (`model=.../voice.onnx`), and `pilot_model=` the
+  voice of your own read-backs (else a male voice such as en_US-ryan when
+  installed, or another installed voice). The calls come over the
   radio: a narrow band with static, crackles and the squelch opening and
   closing, mixed into the simulator's sound. F4 repeats the last call;
   Sound → Flight controller voice turns the voice off.
@@ -194,8 +196,13 @@ takes any two airports (ICAO codes) and any aircraft.
   clearance (NAV1 is tuned to it) and the landing clearance with a gear check.
   It corrects your heading, your altitude and speeds above 250 kt below FL100.
   It sends you around when you fly over the runway without landing.
+* **Talk back.** Enter reads back the clearance the controller is waiting
+  for (shown at the bottom of the box), in your own voice on the radio. Leave
+  it and the controller asks you to read back. Tab picks a request (descent,
+  direct to the point after the next, a higher or lower level, another
+  runway) and Enter sends it; the controller answers a few seconds later.
 * **The score**: touchdown sink rate, distance from the centre line and past
-  the threshold, corrections and go-arounds, out of 100. R flies the flight
+  the threshold, corrections, go-arounds and missed read-backs, out of 100. R flies the flight
   again.
 * **The autopilot** (A, Y, then D) flies the route, the altitudes and the
   speeds the controller gives, slows for the approach as far as the flaps
@@ -292,6 +299,7 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | A, Y | autopilot, autothrottle on / off |
 | D | approach: follow the ILS (localizer, then glide slope) or VOR course; in a mission first the route |
 | F4 | repeat the flight controller's last call |
+| Enter, Tab | flights with ATC: read back the clearance or send a request; pick a request |
 | F5 / F6, F7 / F8 | autopilot heading -/+ 1°, altitude -/+ 100 ft |
 | 9 / 0, F2 / F3 | autopilot vertical speed -/+ 100 fpm, speed -/+ 1 kt |
 | B (hold), P | wheel brakes, parking brake |

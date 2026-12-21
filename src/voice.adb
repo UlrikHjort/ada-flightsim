@@ -46,7 +46,7 @@ package body Voice is
 
    --  settings from voice.cfg
    On_Flag    : Boolean := True;
-   Piper_Cfg, Model_Cfg : Unbounded_String;
+   Piper_Cfg, Model_Cfg, Pilot_Cfg : Unbounded_String;
 
    procedure Load is
       F : Ada.Text_IO.File_Type;
@@ -63,6 +63,9 @@ package body Voice is
                   Piper_Cfg := To_Unbounded_String (L (L'First + 6 .. L'Last));
                elsif L'Length > 6 and then L (L'First .. L'First + 5) = "model=" then
                   Model_Cfg := To_Unbounded_String (L (L'First + 6 .. L'Last));
+               end if;
+               if L'Length > 12 and then L (L'First .. L'First + 11) = "pilot_model=" then
+                  Pilot_Cfg := To_Unbounded_String (L (L'First + 12 .. L'Last));
                end if;
             end;
          end loop;
@@ -173,7 +176,82 @@ package body Voice is
 
    Piper  : Unbounded_String;
    Rate   : Positive := 22_050;
-   Model  : Unbounded_String;
+   Model  : Unbounded_String;            --  the controller's
+
+   --  each speaker: a Piper model and its rate, a pace, an espeak-ng voice and the static
+   type Voice_Setup is record
+      Model  : Unbounded_String;
+      Rate   : Positive := 22_050;
+      Pace   : Unbounded_String;          --  Piper --length_scale
+      Espeak : Unbounded_String;
+      Static : Float := 1.0;
+   end record;
+   Setup : array (Speaker_Id) of Voice_Setup :=
+     (Controller => (Null_Unbounded_String, 22_050, To_Unbounded_String ("1.0"), To_Unbounded_String ("en-gb+f3"), 1.0),
+      Pilot      => (Null_Unbounded_String, 22_050, To_Unbounded_String ("0.95"), To_Unbounded_String ("en-gb+m3"), 0.5),
+      Other_1    => (Null_Unbounded_String, 22_050, To_Unbounded_String ("0.9"), To_Unbounded_String ("en-us+m1"), 1.4),
+      Other_2    => (Null_Unbounded_String, 22_050, To_Unbounded_String ("1.05"), To_Unbounded_String ("en+m4"), 1.6),
+      Other_3    => (Null_Unbounded_String, 22_050, To_Unbounded_String ("0.85"), To_Unbounded_String ("en-gb+m2"), 1.8));
+
+   --  the pilot: a male voice first
+   Pilot_Prefer : constant array (1 .. 7) of access constant String :=
+     (new String'("en_US-ryan-high"), new String'("en_GB-alan-medium"), new String'("en_US-joe-medium"),
+      new String'("en_GB-northern_english_male-medium"), new String'("en_US-john-medium"),
+      new String'("en_GB-cori-high"), new String'("en_US-lessac-high"));
+   Other_Prefer : constant array (1 .. 9) of access constant String :=
+     (new String'("en_US-ryan-high"), new String'("en_GB-alan-medium"), new String'("en_US-joe-medium"),
+      new String'("en_GB-northern_english_male-medium"), new String'("en_US-john-medium"),
+      new String'("en_GB-cori-high"), new String'("en_US-lessac-medium"), new String'("en_US-lessac-high"),
+      new String'("en_GB-cori-medium"));
+
+   --  the voices for the pilot and the other aircraft, from what is installed
+   procedure Assign_Voices is
+      Dir  : constant String := Home & "/.local/share/piper";
+      Used : array (Speaker_Id) of Boolean := (others => False);
+      function Path (N : String) return String is (Dir & "/" & N & ".onnx");
+      function Taken (P : String) return Boolean is
+      begin
+         for S in Speaker_Id loop
+            if To_String (Setup (S).Model) = P then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Taken;
+      procedure Give (S : Speaker_Id; P : String) is
+      begin
+         Setup (S).Model := To_Unbounded_String (P);
+         Setup (S).Rate := Sample_Rate (P);
+         Used (S) := True;
+      end Give;
+   begin
+      Give (Controller, To_String (Model));
+      if Length (Pilot_Cfg) > 0 and then Ada.Directories.Exists (To_String (Pilot_Cfg)) then
+         Give (Pilot, To_String (Pilot_Cfg));
+      else
+         for N of Pilot_Prefer loop
+            if not Used (Pilot) and then Ada.Directories.Exists (Path (N.all)) and then not Taken (Path (N.all)) then
+               Give (Pilot, Path (N.all));
+            end if;
+         end loop;
+      end if;
+      for S in Other_1 .. Other_3 loop
+         for N of Other_Prefer loop
+            if not Used (S) and then Ada.Directories.Exists (Path (N.all)) and then not Taken (Path (N.all)) then
+               Give (S, Path (N.all));
+            end if;
+         end loop;
+      end loop;
+      --  not enough voices: share them (the pace still differs)
+      for S in Speaker_Id loop
+         if not Used (S) then
+            Give (S, To_String (Setup (if S = Other_2 then Pilot elsif S = Other_3 then Other_1
+                                       else Controller).Model));
+         end if;
+      end loop;
+   exception
+      when others => null;
+   end Assign_Voices;
    Espeak : GNAT.OS_Lib.String_Access;
    Shell  : constant String := "/bin/sh";
 
@@ -203,6 +281,9 @@ package body Voice is
       if Length (Model_Cfg) > 0 then
          Ada.Text_IO.Put_Line (F, "model=" & To_String (Model_Cfg));
       end if;
+      if Length (Pilot_Cfg) > 0 then
+         Ada.Text_IO.Put_Line (F, "pilot_model=" & To_String (Pilot_Cfg));
+      end if;
       Ada.Text_IO.Close (F);
    exception
       when others =>
@@ -210,7 +291,7 @@ package body Voice is
    end Set_Enabled;
 
    --  calls waiting to be spoken: a short queue, the oldest dropped when it is full
-   Max_Wait : constant := 3;
+   Max_Wait : constant := 6;
    type Call_Array is array (1 .. Max_Wait) of Unbounded_String;
 
    protected Queue is
@@ -399,7 +480,7 @@ package body Voice is
    function White return Float is (2.0 * Ada.Numerics.Float_Random.Random (Gen) - 1.0);
 
    --  the voice through the radio, at Sound.Voice_Rate
-   function Transmit (V : Samples; Fs_In : Positive) return Sound.Voice_Samples is
+   function Transmit (V : Samples; Fs_In : Positive; Static_Gain : Float := 1.0) return Sound.Voice_Samples is
       Fs     : constant Float := Float (Fs_In);
       Open_N : constant Natural := Natural (0.22 * Fs);     --  squelch hiss before the voice
       Tail_N : constant Natural := Natural (0.16 * Fs);     --  squelch tail after it
@@ -437,7 +518,7 @@ package body Voice is
                Crackle := 0.25 * White;          --  a crackle
             end if;
             Crackle := Crackle * 0.93;
-            Static := Run (NB, White) * 2.5 * Noise_Level + Crackle;
+            Static := (Run (NB, White) * 2.5 * Noise_Level + Crackle) * Static_Gain;
             Radio (I) := 0.85 * Voice + Static;
             --  the clicks of the transmit key
             if I < Natural (0.004 * Fs) or else I >= Total - Natural (0.004 * Fs) then
@@ -464,23 +545,24 @@ package body Voice is
    end Transmit;
 
    --  the call through the radio ("" if no voice could be made)
-   function Synthesize (Text : String) return Sound.Voice_Samples is
+   function Synthesize (Text : String; Who : Speaker_Id := Controller) return Sound.Voice_Samples is
       File : constant String := Tmp_File;
       --  sh -c '...' sh TEXT PROGRAM MODEL FILE: the voice into FILE (overwritten each call)
       Args : GNAT.OS_Lib.Argument_List :=
         (if Use_Piper then
            (new String'("-c"),
-            new String'("printf '%s' ""$1"" | ""$2"" --model ""$3"" --output_raw > ""$4"" 2>/dev/null"),
+            new String'("printf '%s' ""$1"" | ""$2"" --model ""$3"" --length_scale ""$5"" --output_raw > ""$4"""
+                        & " 2>/dev/null"),
             new String'("sh"), new String'(Text), new String'(To_String (Piper)),
-            new String'(To_String (Model)), new String'(File))
+            new String'(To_String (Setup (Who).Model)), new String'(File), new String'(To_String (Setup (Who).Pace)))
          elsif GNAT.OS_Lib."/=" (Espeak, null) then
            (new String'("-c"),
-            new String'("""$2"" -v en-gb+f3 -s 160 --stdout ""$1"" > ""$4"" 2>/dev/null"),
+            new String'("""$2"" -v ""$3"" -s 160 --stdout ""$1"" > ""$4"" 2>/dev/null"),
             new String'("sh"), new String'(Text), new String'(Espeak.all),
-            new String'(""), new String'(File))
+            new String'(To_String (Setup (Who).Espeak)), new String'(File))
          else (1 .. 0 => null));
       Ok  : Boolean := False;
-      Fs  : Positive := Rate;
+      Fs  : Positive := (if Use_Piper then Setup (Who).Rate else Rate);
       Pcm : Samples_Access;
    begin
       if Args'Length > 0 then
@@ -493,7 +575,7 @@ package body Voice is
          Read_Audio (File, Fs, Pcm);
          if Pcm /= null and then Pcm'Length > 100 then
             declare
-               R : constant Sound.Voice_Samples := Transmit (Pcm.all, Fs);
+               R : constant Sound.Voice_Samples := Transmit (Pcm.all, Fs, Setup (Who).Static);
             begin
                Free (Pcm);
                return R;
@@ -501,12 +583,20 @@ package body Voice is
          end if;
          Free (Pcm);
       end if;
+      if Use_Piper and then Who /= Controller and then Setup (Who).Model /= Setup (Controller).Model then
+         --  this voice does not work with this Piper: from now on the controller's, at this speaker's pace
+         Ada.Text_IO.Put_Line ("voice: " & Ada.Directories.Simple_Name (To_String (Setup (Who).Model))
+                               & " gives no sound, using " & Ada.Directories.Simple_Name (To_String (Model)));
+         Setup (Who).Model := Setup (Controller).Model;
+         Setup (Who).Rate := Setup (Controller).Rate;
+         return Synthesize (Text, Who);
+      end if;
       return (1 .. 0 => 0.0);
    end Synthesize;
 
-   procedure Render_To_File (Text, Path : String) is
+   procedure Render_To_File (Text, Path : String; Who : Speaker_Id := Controller) is
       use Ada.Streams.Stream_IO;
-      R : constant Sound.Voice_Samples := Synthesize (Plain (Text));
+      R : constant Sound.Voice_Samples := Synthesize (Plain (Text), Who);
       F : File_Type;
       procedure Put32 (X : Natural) is
       begin
@@ -560,7 +650,9 @@ package body Voice is
             Queue.Get (S, Got);
             exit when not Got;
             declare
-               R : constant Sound.Voice_Samples := Synthesize (To_String (S));
+               --  the first character is the speaker
+               Who : constant Speaker_Id := Speaker_Id'Val (Character'Pos (Element (S, 1)) - 48);
+               R : constant Sound.Voice_Samples := Synthesize (Slice (S, 2, Length (S)), Who);
             begin
                if R'Length > 0 then
                   Sound.Queue_Voice (R);
@@ -582,12 +674,15 @@ package body Voice is
    end Shutdown;
 
 
-   procedure Say (Text : String) is
+   procedure Say (Text : String; Who : Speaker_Id := Controller) is
    begin
-      Last_Call := To_Unbounded_String (Text);
-      Ada.Text_IO.Put_Line ("ATC: " & Text);
+      if Who = Controller then
+         Last_Call := To_Unbounded_String (Text);
+      end if;
+      Ada.Text_IO.Put_Line ((case Who is when Controller => "ATC: ", when Pilot => "Pilot: ",
+                             when others => "Radio: ") & Text);
       if On_Flag and then Available and then Sound.Available and then not Sound.Muted then
-         Queue.Put (Plain (Text));
+         Queue.Put (Character'Val (48 + Speaker_Id'Pos (Who)) & Plain (Text));
          select
             Speaker.Wake;
          or
@@ -610,6 +705,7 @@ begin
       Model := To_Unbounded_String (Find_Model);
       if Length (Model) > 0 then
          Rate := Sample_Rate (To_String (Model));
+         Assign_Voices;
       end if;
    end if;
    Espeak := GNAT.OS_Lib.Locate_Exec_On_Path ("espeak-ng");
