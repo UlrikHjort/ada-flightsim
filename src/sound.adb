@@ -97,6 +97,55 @@ package body Sound is
       procedure Request_Stop is begin Stop_Flag := True; end Request_Stop;
    end Shared;
 
+   Eff : Natural := 30 with Atomic;   --  engine, wind, wheels ... %, read by the synth task
+
+   --  the radio channel: a ring of samples, filled by Voice, emptied by the synth
+   Ring_Size : constant := 44_100 * 60;
+   type Ring_Array is array (0 .. Ring_Size - 1) of Float;
+   type Voice_Block is array (0 .. Block - 1) of Float;
+
+   protected Voice_Ring is
+      procedure Put (V : Voice_Samples);
+      procedure Take (B : out Voice_Block; N : out Natural);
+      function Pending return Natural;
+   private
+      Data : Ring_Array := (others => 0.0);
+      Head, Count : Natural := 0;     --  Head: next sample to play
+   end Voice_Ring;
+
+   protected body Voice_Ring is
+      procedure Put (V : Voice_Samples) is
+      begin
+         for X of V loop
+            exit when Count = Ring_Size;     --  full: the rest is dropped
+            Data ((Head + Count) mod Ring_Size) := X;
+            Count := Count + 1;
+         end loop;
+      end Put;
+
+      procedure Take (B : out Voice_Block; N : out Natural) is
+      begin
+         N := Natural'Min (Count, Block);
+         for I in 0 .. N - 1 loop
+            B (I) := Data ((Head + I) mod Ring_Size);
+         end loop;
+         for I in N .. Block - 1 loop
+            B (I) := 0.0;
+         end loop;
+         Head := (Head + N) mod Ring_Size;
+         Count := Count - N;
+      end Take;
+
+      function Pending return Natural is (Count);
+   end Voice_Ring;
+
+   procedure Queue_Voice (Samples : Voice_Samples) is
+   begin
+      Voice_Ring.Put (Samples);
+   end Queue_Voice;
+
+   function Voice_Pending return Natural is (Voice_Ring.Pending);
+
    --  one-pole low-pass
    type LP is record
       Y : Float := 0.0;
@@ -124,6 +173,11 @@ package body Sound is
 
    task body Synth is
       Buf : Sample_Block;
+      VB  : Voice_Block;
+      VN  : Natural;
+      Voice_Gain : Float;
+      Duck       : Float := 1.0;      --  the rest of the sound, lowered while the radio speaks
+      Duck_Hold  : Natural := 0;      --  samples to stay lowered after the last voice sample
       P   : Params;
       Touch_In : Float;
       Mute, Stop_Now : Boolean;
@@ -170,6 +224,11 @@ package body Sound is
             Crash_Env := 1.0;
          end if;
          Was_Crashed := P.Crashed;
+         Voice_Ring.Take (VB, VN);
+         Voice_Gain := (if Mute then 0.0 else 1.0 * (Float (Vol) / 80.0) ** 2);
+         if VN > 0 then
+            Duck_Hold := Rate / 2;    --  half a second after the call ends
+         end if;
          declare
             Target_Master : constant Float := 
               (if Mute or P.Paused then 0.0 else 0.9 * (Float (Vol) / 80.0) ** 2);
@@ -289,7 +348,15 @@ package body Sound is
                      end if;
                      Wind := Wind + (Hiss * 0.5 + Drop) * Rain_S * (if P.Outside then 0.4 else 0.9) + Thunder;
                   end;
-                  S := (Eng * 0.55 + Prop + Wind + Rum + Horn + Flap + Touch + Crash) * Master;
+                  --  ducking: down to 40 % in about 0.1 s, back up over about 0.6 s
+                  if Duck_Hold > 0 then
+                     Duck_Hold := Duck_Hold - 1;
+                     Duck := Duck + (0.4 - Duck) * (1.0 / (0.1 * Float (Rate)));
+                  else
+                     Duck := Duck + (1.0 - Duck) * (1.0 / (0.6 * Float (Rate)));
+                  end if;
+                  S := (Eng * 0.55 + Prop + Wind + Rum + Flap + Touch + Crash) * Master * Duck * (Float (Eff) / 100.0)
+                    + Horn * Master + VB (I) * Voice_Gain;     --  the stall horn is never lowered
                   S := Tanh (S);    --  soft clip
                   Buf (I) := short (S * 30_000.0);
                end;
@@ -320,6 +387,9 @@ package body Sound is
                if L'Length > 7 and then L (L'First .. L'First + 6) = "volume=" then
                   Vol := Natural'Max (0, Integer'Min (100, Integer'Value (L (L'First + 7 .. L'Last))));
                end if;
+               if L'Length > 8 and then L (L'First .. L'First + 7) = "effects=" then
+                  Eff := Natural'Max (0, Integer'Min (100, Integer'Value (L (L'First + 8 .. L'Last))));
+               end if;
             end;
          end loop;
          Ada.Text_IO.Close (F);
@@ -329,19 +399,33 @@ package body Sound is
          Ada.Text_IO.Put_Line ("sound.cfg: could not be read");
    end Load_Volume;
 
-   procedure Set_Volume (Percent : Integer) is
+   procedure Save is
       F : Ada.Text_IO.File_Type;
    begin
-      Vol := Natural'Max (0, Integer'Min (100, Percent));
       Ada.Directories.Create_Path (Ada.Directories.Containing_Directory (Cfg_Path));
       Ada.Text_IO.Create (F, Ada.Text_IO.Out_File, Cfg_Path);
       Ada.Text_IO.Put_Line (F, "# Ada Flight Simulator: sound");
       Ada.Text_IO.Put_Line (F, "volume=" & Ada.Strings.Fixed.Trim (Vol'Image, Ada.Strings.Left));
+      Ada.Text_IO.Put_Line (F, "effects=" & Ada.Strings.Fixed.Trim (Eff'Image, Ada.Strings.Left));
       Ada.Text_IO.Close (F);
    exception
       when others =>
          Ada.Text_IO.Put_Line ("sound.cfg: could not be saved");
+   end Save;
+
+   procedure Set_Volume (Percent : Integer) is
+   begin
+      Vol := Natural'Max (0, Integer'Min (100, Percent));
+      Save;
    end Set_Volume;
+
+   procedure Set_Effects (Percent : Integer) is
+   begin
+      Eff := Natural'Max (0, Integer'Min (100, Percent));
+      Save;
+   end Set_Effects;
+
+   function Effects return Natural is (Eff);
 
    function Volume return Natural is (Vol);
 

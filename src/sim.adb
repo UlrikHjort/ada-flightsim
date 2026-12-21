@@ -1466,6 +1466,7 @@ package body Sim is
    begin
       Capture.Shutdown;
       Sound.Stop;
+      Voice.Shutdown;
       Terrain.Shutdown;
       Vector_Tiles.Shutdown;
       Weather.Shutdown;

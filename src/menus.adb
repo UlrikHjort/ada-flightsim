@@ -1086,8 +1086,8 @@ package body Menus is
    begin
       Voice.Set_Enabled (not Voice.Enabled);
       Sim.Flash (if not Voice.Enabled then "Flight controller voice off (the calls are still shown)"
-                 elsif Voice.Available then "Flight controller voice on"
-                 else "Flight controller voice on, but espeak-ng is not installed");
+                 elsif Voice.Available then "Flight controller voice on: " & Voice.Engine
+                 else "Flight controller voice on, but neither Piper nor espeak-ng is installed");
    end M_Voice;
 
    procedure M_Mute (I : access Gtk_Menu_Item_Record'Class) is
@@ -1095,7 +1095,12 @@ package body Menus is
    begin
       Sound.Toggle_Mute;
    end M_Mute;
-   Vol_Scale : Gtk_Scale;
+   Vol_Scale, Eff_Scale : Gtk_Scale;
+   procedure Eff_Changed (R : access Gtk.GRange.Gtk_Range_Record'Class) is
+      pragma Unreferenced (R);
+   begin
+      Sound.Set_Effects (Integer (Eff_Scale.Get_Value));
+   end Eff_Changed;
    procedure Vol_Changed (R : access Gtk.GRange.Gtk_Range_Record'Class) is
       pragma Unreferenced (R);
    begin
@@ -1114,7 +1119,16 @@ package body Menus is
       Vol_Scale.On_Value_Changed (Vol_Changed'Access);
       D.Get_Content_Area.Pack_Start (Vol_Scale, True, True, 8);
       D.Get_Content_Area.Pack_Start
-        (Label ("<small>Keys: &lt; and &gt;, M mutes. 80 % is the normal level.</small>", True), False, False, 4);
+        (Label ("<small>All sound. Keys: &lt; and &gt;, M mutes. 80 % is the normal level.</small>", True),
+         False, False, 4);
+      Gtk_New_With_Range (Eff_Scale, Orientation_Horizontal, 0.0, 100.0, 5.0);
+      Eff_Scale.Set_Value (Gdouble (Sound.Effects));
+      Eff_Scale.Set_Size_Request (320, -1);
+      Eff_Scale.On_Value_Changed (Eff_Changed'Access);
+      D.Get_Content_Area.Pack_Start (Eff_Scale, True, True, 8);
+      D.Get_Content_Area.Pack_Start
+        (Label ("<small>Engine, wind and wheels, against the radio and the stall horn (30 %).</small>", True),
+         False, False, 4);
       W := D.Add_Button ("Close", Gtk_Response_OK);
       R := Run_Paused (D);
       D.Destroy;

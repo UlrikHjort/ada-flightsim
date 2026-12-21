@@ -29,6 +29,7 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Aircraft;    use Aircraft;
 with Autopilot;
 with Formation;
+with Voice;
 with Weather;
 with Geo;
 with Math3D;      use Math3D;
@@ -51,6 +52,7 @@ procedure Route_Test is
    end Check;
    function Img (X : Real) return String is (Integer'Image (Integer (X)));
 begin
+   Put_Line ("Voice: " & Voice.Engine);
    Load_Model ("data/aircraft/gripen.acf");
    Reset (S, 56.2560, 15.2620, 60.0, 190.0);     --  over Ronneby
    S.Alt := 1500.0 * 0.3048;

@@ -23,10 +23,14 @@
 -- WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 -- ***************************************************************************
 
---  The flight controller's voice: calls are spoken by espeak-ng (if it is
---  installed) in a background task, one after the other, and printed as
---  "ATC: ...".  Silent when the sound is off or muted.  The on/off setting is
---  saved in ~/.config/ada-flightsim/voice.cfg.
+--  The flight controller's voice: calls are spoken in a background task, one
+--  after the other, through a radio (band-limited, static, squelch) mixed into
+--  Sound, and printed as "ATC: ...".  Silent when the sound is off or muted.  Piper (neural voices, https://github.com/rhasspy/piper) is used when
+--  it and a voice model are found, else espeak-ng.  Settings in
+--  ~/.config/ada-flightsim/voice.cfg:
+--    voice=on|off
+--    piper=/path/to/piper            (else: on the PATH, ~/.local/bin, ~/piper, ~/prg/piper)
+--    model=/path/to/voice.onnx       (else: ~/.local/share/piper, a female English voice first)
 package Voice is
 
    procedure Say (Text : String);
@@ -35,5 +39,10 @@ package Voice is
 
    function Enabled return Boolean;
    procedure Set_Enabled (On : Boolean);
-   function Available return Boolean;    --  espeak-ng found
+   function Available return Boolean;    --  Piper or espeak-ng found
+   function Engine return String;        --  "Piper (en_US-kristin-medium)", "espeak-ng" or "none"
+   procedure Shutdown;                   --  removes the temporary audio file
+
+   --  one call through the radio into a WAV file (44.1 kHz), for listening tests
+   procedure Render_To_File (Text, Path : String);
 end Voice;

@@ -57,7 +57,18 @@ package Sound is
    --  ~/.config/ada-flightsim/sound.cfg and read again by Start
    procedure Set_Volume (Percent : Integer);
    function Volume return Natural;
+   --  engine, wind, wheels and the rest, 0 .. 100 % against the radio voice and
+   --  the stall horn (default 30); saved with the volume
+   procedure Set_Effects (Percent : Integer);
+   function Effects return Natural;
    function Muted return Boolean;
+
+   --  the radio: mono samples at 44.1 kHz (-1 .. 1), played after what is
+   --  already queued; not affected by pause, only by volume and mute
+   Voice_Rate : constant := 44_100;
+   type Voice_Samples is array (Positive range <>) of Float;
+   procedure Queue_Voice (Samples : Voice_Samples);
+   function Voice_Pending return Natural;          --  samples still to play
    function Available return Boolean;
    procedure Stop;
 end Sound;

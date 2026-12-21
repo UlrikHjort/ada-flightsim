@@ -146,10 +146,16 @@ and the trunk is last.
   next town with its distance and heading every 20 km, tells you to turn,
   climb, descend or change speed when you drift off, reports each town against
   the timetable, and clears you to land at Ronneby (with a gear check). The
-  calls are spoken in English by [espeak-ng](https://github.com/espeak-ng/espeak-ng)
-  when it is installed (`sudo apt install espeak-ng`) and always shown on
-  screen. F4 repeats the last call; Sound → Flight controller voice turns the
-  voice off.
+  calls are always shown on screen and spoken in English: by
+  [Piper](https://github.com/rhasspy/piper) when it is installed (a natural
+  neural voice; a female English voice, en_US-kristin first, is picked from
+  `~/.local/share/piper`), else by
+  [espeak-ng](https://github.com/espeak-ng/espeak-ng) (`sudo apt install
+  espeak-ng`). `~/.config/ada-flightsim/voice.cfg` can name the Piper program
+  (`piper=...`) and voice (`model=.../voice.onnx`). The calls come over the
+  radio: a narrow band with static, crackles and the squelch opening and
+  closing, mixed into the simulator's sound. F4 repeats the last call;
+  Sound → Flight controller voice turns the voice off.
 * **Let the autopilot fly the route.** A (autopilot), Y (autothrottle: set
   300 kt with F2/F3) and then D: the autopilot follows the route (RTE in the
   mode strip), turning at each town. 15 km from Ronneby it hands back to
@@ -266,7 +272,7 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | S or F12 | screenshot (PNG in `captures/`) |
 | F9 | start / stop video recording (MP4 with sound) |
 | M | mute |
-| < / > | volume down / up (also Sound → Volume...) |
+| < / > | volume down / up (Sound → Volume... also sets the engine sound against the radio) |
 | [ ] | time of day -1 h / +1 h |
 | 1 2 4 | simulation rate |
 | Space | pause |
