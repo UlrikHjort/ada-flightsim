@@ -42,6 +42,7 @@ package Voice is
 
    procedure Say (Text : String; Who : Speaker_Id := Controller);
    procedure Repeat;                     --  the controller's last call again
+   function Busy return Boolean;         --  something is being said or waits to be said
    function Last return String;
 
    function Enabled return Boolean;

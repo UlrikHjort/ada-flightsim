@@ -297,6 +297,7 @@ package body Voice is
    protected Queue is
       procedure Put (S : String);
       procedure Get (S : out Unbounded_String; Got : out Boolean);
+      function Waiting return Natural;
    private
       Items : Call_Array;
       Count : Natural := 0;
@@ -322,7 +323,10 @@ package body Voice is
             Count := Count - 1;
          end if;
       end Get;
+      function Waiting return Natural is (Count);
    end Queue;
+
+   Speaking : Boolean := False with Atomic;     --  the speaker task is making a call
 
    --  Scandinavian letters for the English voice: Rønne -> Ronne, Ängelholm -> Engelholm
    function Plain (T : String) return String is
@@ -647,6 +651,7 @@ package body Voice is
             terminate;
          end select;
          loop
+            Speaking := True;
             Queue.Get (S, Got);
             exit when not Got;
             declare
@@ -659,9 +664,11 @@ package body Voice is
                end if;
             end;
          end loop;
+         Speaking := False;
       end loop;
    exception
-      when others => null;
+      when others =>
+         Speaking := False;
    end Speaker;
 
    procedure Shutdown is
@@ -690,6 +697,9 @@ package body Voice is
          end select;
       end if;
    end Say;
+
+   function Busy return Boolean is
+     (Speaking or else Queue.Waiting > 0 or else Sound.Voice_Pending > 0);
 
    procedure Repeat is
    begin

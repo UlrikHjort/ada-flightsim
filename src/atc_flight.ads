@@ -64,6 +64,20 @@ package Atc_Flight is
    procedure Talk;
    procedure Next_Request;
 
+   --  for the other aircraft on the frequency (Atc_Traffic): the radio is
+   --  free for a while, the controller you are talking to, your callsign
+   --  (spoken), and a traffic advisory to you that wants an answer
+   function Radio_Free return Boolean;
+   function Facility_Name return String;
+   function Own_Callsign return String;
+   procedure Advise (Display, Spoken, Readback : String);
+
+   --  radio words: "flight level two five zero" / "three thousand feet",
+   --  "FL250" / "3000 ft", and digits one by one ("22R" -> "two two right")
+   function Say_Altitude (Ft : Long_Float) return String;
+   function Show_Altitude (Ft : Long_Float) return String;
+   function Say_Digits (S : String) return String;
+
    --  messages for the screen, "" if none; cleared when read
    function Take_Message return String;
 

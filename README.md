@@ -201,6 +201,14 @@ takes any two airports (ICAO codes) and any aircraft.
   it and the controller asks you to read back. Tab picks a request (descent,
   direct to the point after the next, a higher or lower level, another
   runway) and Enter sends it; the controller answers a few seconds later.
+* **Other aircraft on the frequency.** The real aircraft around you (live
+  air traffic, see below) share the radio: now and then, when it is quiet,
+  the controller clears one of them to climb, descend, fly direct to a VOR or
+  change frequency, or one checks in, and they answer in their own voices,
+  with their radio callsigns ("Scandinavian four seven two", "Speedbird").
+  The last exchange is shown under the box. When one comes within 9 km and
+  1500 ft of you, the controller gives you a traffic advisory: clock position,
+  distance, direction, height and type; Enter answers "looking out".
 * **The score**: touchdown sink rate, distance from the centre line and past
   the threshold, corrections, go-arounds and missed read-backs, out of 100. R flies the flight
   again.

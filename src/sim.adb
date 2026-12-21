@@ -53,6 +53,7 @@ with Capture;
 with Traffic;
 with Formation;
 with Atc_Flight;
+with Atc_Traffic;
 with Voice;
 with Autopilot;
 with Movers;
@@ -731,6 +732,7 @@ package body Sim is
       Place_At_Start;
       Atc_Flight.Start (Flight_Dep, Flight_Dest, To_String (Start_Rwy), Start_Lat, Start_Lon, Start_Hdg,
                         To_String (Cfg.Aircraft_Id));
+      Atc_Traffic.Reset;
       Nav.NAV1 := (others => <>);
       Flash ("Flight to " & To_String (Airports.All_Airports (Flight_Dest).Name)
              & ": listen to the controller (F4 repeats)");
@@ -1043,6 +1045,7 @@ package body Sim is
       if Atc_Flight.Active and then not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking
       then
          Atc_Flight.Update (Dt * Sim_Rate, Plane);
+         Atc_Traffic.Update (Dt * Sim_Rate, Plane);
       end if;
       declare
          M : constant String := Atc_Flight.Take_Message;

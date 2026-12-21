@@ -34,6 +34,7 @@ with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Aircraft;    use Aircraft;
 with Airports;
 with Atc_Flight;
+with Atc_Traffic;
 with Autopilot; use type Autopilot.Lateral_Mode; use type Autopilot.Vertical_Mode;
 with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
 with Nav;
@@ -85,6 +86,7 @@ begin
    Put_Line ("  from runway " & To_String (Chosen) & " at ESSA");
    while T < 3.0 * 3600.0 loop
       Atc_Flight.Update (Dt, S);
+      Atc_Traffic.Update (Dt, S);
       declare
          M : constant String := Atc_Flight.Take_Message;
       begin
@@ -220,6 +222,23 @@ begin
    Check (Has (Atc_Flight.Status (3), " 0 read-backs missed") and then Readbacks >= 8,
           "every clearance read back (" & Img (Real (Readbacks)) & " )");
    Atc_Flight.Stop;
+
+   --  the other aircraft on the frequency
+   Put_Line ("=== traffic on the frequency");
+   declare
+      procedure Same (Got, Want : String) is
+      begin
+         Check (Got = Want, """" & Got & """");
+      end Same;
+   begin
+      Same (Atc_Traffic.Spoken_Callsign ("SAS472  "), "Scandinavian four seven two");
+      Same (Atc_Traffic.Spoken_Callsign ("BAW19K"), "Speedbird one niner Kilo");
+      Same (Atc_Traffic.Spoken_Callsign ("SEKMA"), "Sierra Echo Kilo Mike Alpha");
+      Same (Atc_Traffic.Advisory (90.0, 150.0, 6_200.0, 5_000.0, 6_000.0, 270.0),
+            "two o'clock, 6 kilometres, opposite direction, one thousand feet above");
+      Same (Atc_Traffic.Advisory (0.0, 355.0, 3_000.0, 9_000.0, 8_900.0, 80.0),
+            "twelve o'clock, 3 kilometres, crossing left to right, same level");
+   end;
 
    --  the ready-made flights: each must plan, with a clearance
    Put_Line ("=== ready-made flights");

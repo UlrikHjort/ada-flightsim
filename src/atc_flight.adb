@@ -855,6 +855,21 @@ package body Atc_Flight is
       end case;
    end Answer;
 
+   function Radio_Free return Boolean is
+     (Active and then Phase in Climb_Out .. Approach and then Length (Pending_RB) = 0
+      and then Reply_To = Req_None and then Since_Call > 12.0 and then not Voice.Busy);
+
+   function Facility_Name return String is (Facility);
+   function Say_Altitude (Ft : Long_Float) return String is (Alt_Said (Ft));
+   function Show_Altitude (Ft : Long_Float) return String is (Alt_Shown (Ft));
+   function Say_Digits (S : String) return String is (Spell (S));
+   function Own_Callsign return String is (CS);
+
+   procedure Advise (Display, Spoken, Readback : String) is
+   begin
+      Call (Display, Spoken, Readback);
+   end Advise;
+
    procedure Talk is
    begin
       if not Active or else Phase in Landed | Crashed then
@@ -905,7 +920,7 @@ package body Atc_Flight is
    begin
       Since_Call := Since_Call + Dt;
       --  waiting for a read-back: ask for it (twice), then give up
-      if Length (Pending_RB) > 0 then
+      if Length (Pending_RB) > 0 and then not Voice.Busy then
          RB_Wait := RB_Wait + Dt;
          if RB_Wait > 15.0 and then Since_Call > 8.0 then
             if RB_Asked < 2 then

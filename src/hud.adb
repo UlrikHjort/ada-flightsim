@@ -44,6 +44,7 @@ with Activity;
 with Autopilot;
 with Formation;
 with Atc_Flight;
+with Atc_Traffic;
 with Render_Ctx;
 with Geo;
 with Airports; use type Airports.Navaid_Kind;
@@ -1625,10 +1626,20 @@ package body HUD is
       end if;
       if (Formation.Active or else Atc_Flight.Active) and then not Sim.Shot_Mode then
          declare
-            function Line (K : Positive) return String is
+            N_Own : Natural := 0;
+            function Own (K : Positive) return String is
               (if Formation.Active then Formation.Status (K) else Atc_Flight.Status (K));
+            --  in a flight with ATC: the last exchange of the other aircraft below
+            function Line (K : Positive) return String is
+              (if K <= N_Own then Own (K)
+               elsif K = N_Own + 1 and then not Formation.Active and then Atc_Traffic.Last_Line /= ""
+               then "Radio: " & Atc_Traffic.Last_Line
+               else "");
             N : Natural := 0;
          begin
+            while Own (N_Own + 1) /= "" loop
+               N_Own := N_Own + 1;
+            end loop;
             while Line (N + 1) /= "" loop
                N := N + 1;
             end loop;
