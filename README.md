@@ -66,11 +66,11 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--airport ICAO`, `--runway 04L` | start airport and runway (default: the runway most into the wind) |
-| `--aircraft c172\|f16\|heli\|b737\|md82\|b747` | file in `data/aircraft/` |
+| `--aircraft c172\|f16\|gripen\|heli\|b737\|md82\|b747` | file in `data/aircraft/` |
 | `--ap` | airborne starts: autopilot and autothrottle on (with `--ils` also the approach) |
 | `--air FEET` | start airborne before the runway |
 | `--pos LAT,LON[,HDG]` | start anywhere |
-| `--view cockpit\|chase\|orbit` | starting view |
+| `--view cockpit\|chase\|orbit\|formation_view` | starting view |
 | `--ils` | tune the ILS ahead |
 | `--map NM` | open the moving map with this range |
 | `--metar "RAW"` | fixed weather |
@@ -84,6 +84,8 @@ Options:
 | `--shot FILE.png` | screenshot mode: wait until the scenery is loaded, save the frame without status text, quit |
 | `--orbit AZ,EL,DIST` | orbit camera: azimuth from behind the aircraft, elevation (degrees), distance (m) |
 | `--orbit-rate DEG/S` | turn the orbit camera around the aircraft by itself |
+| `--mission julgran` | start the julgransflygning at Ronneby, leading the formation (see Missions) |
+| `--slot 2..11` | your place in the formation (default 3: front row, right) |
 | `--movie SECONDS[,FPS]` | with `--shot`: let the simulation run and save every frame (`FILE-0001.png` ...) at a fixed time step (default 15 fps), however slow the renderer is |
 | `--no-panel` | hide the instrument panel |
 
@@ -97,6 +99,7 @@ Bridge from OpenStreetMap. The next visit loads in seconds.
 ### Menus
 
 * **Simulation**: location / airport, reset, pause, quit.
+* **Missions**: julgransflygning (fly in the formation, or watch it), end mission.
 * **Aircraft**: choose an aircraft; gear and speed brake.
 * **Environment**: date and time, weather, traffic and activity.
   * Date and time: calendar, UTC or local time, sunrise/noon/sunset/night for
@@ -114,6 +117,37 @@ Bridge from OpenStreetMap. The next visit loads in seconds.
   expo. The result is saved per device in `~/.config/ada-flightsim/`.
 
 The simulation pauses while a dialog is open. Alt+letter opens the menus.
+
+### Missions
+
+![Animation: the julgransflygning takes off from Ronneby and forms the Christmas tree, seen in the formation view](docs/images/julgran_takeoff.webp)
+
+**Julgransflygning** (Christmas tree flight). In December, Swedish fighters fly
+over the cities in the shape of a Christmas tree. Here eleven Gripen-class
+fighters fly this year's round with all lights on: from Ronneby over Bornholm,
+Ystad, Trelleborg, Køge and Copenhagen, up the Øresund coast past Helsingør to
+Ängelholm, then Helsingborg, Landskrona and Malmö, and inland over Höllviken,
+Malmö Airport, Höör, Hässleholm and Kristianstad back to Ronneby (714 km). They
+fly at 300 kt and 1500 ft. The star leads, rows of two, three and four follow,
+and the trunk is last.
+
+* **Lead the formation** (Missions menu, or `--mission julgran`). You are the
+  star at the front, in a Gripen on the runway at Ronneby, with the ten
+  wingmen lined up in trail behind you. They follow you up, close into the tree
+  after take-off, and drop back into trail to land behind you at the end. Yellow
+  lights in the sky mark the leg ahead and a tall orange beacon the next town;
+  the box on the left gives the distance and heading, your height and speed
+  against 1500 ft and 300 kt, and when you will reach the next timetable point.
+  Passing a town reports your time against the timetable. R starts again.
+* **Watch it** from the beach at Scaniabadet in Malmö (Missions menu). The
+  formation comes down the coast from Landskrona and passes about a minute
+  after the start.
+
+Both set the clock from the timetable on the simulated day (take-off 13:10,
+Rønne 13:30, Copenhagen 13:50, Ängelholm 14:04, Malmö 14:14, Hässleholm 14:30);
+Environment → Date and time changes it. During a mission the C key has a fourth
+view, the whole formation from outside; the orbit keys turn it and the zoom keys
+move in and out.
 
 ### Live air traffic
 
@@ -241,6 +275,11 @@ survivable when gentle. The HUD shows:
 * Mach, g, peak g, AoA
 * ILS bars and DME
 * AB, gear and speed-brake status
+
+**Gripen C class** (delta-canard fighter). The same fly-by-wire laws and HUD as
+the F-16 (9 g / -3 g, 260°/s roll, AoA limit 26°), with a lighter airframe, a
+smaller engine (54 kN dry, 80 kN with afterburner) and a low-aspect-ratio delta.
+It is the aircraft of the julgransflygning mission.
 
 **Airliners** (737-800, MD-82 and 747-400 classes).
 * Glass cockpit:

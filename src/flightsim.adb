@@ -171,9 +171,9 @@ procedure Flightsim is
    procedure Usage is
    begin
       Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
-                & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit] [--pos LAT,LON[,HDG]]"
+                & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit|formation_view] [--pos LAT,LON[,HDG]]"
                 & " [--aircraft c172|f16|heli|b737|md82|b747] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
-                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap]"
+                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap] [--mission julgran]"
                 & " [--traffic air=LEVEL,bridge=..,ships=..,roads=..,details=..,labels=yes|no]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
@@ -267,6 +267,14 @@ begin
             Cfg.Pos_Lon := 12.97445;
             Cfg.Pos_Hdg := 294.0;
             Cfg.Air_Ft := 0.0;
+         elsif A = "--auto-takeoff" then
+            Cfg.Auto_Takeoff := True;        --  for recordings (not in the usage text)
+         elsif A = "--mission" then
+            Cfg.Mission := To_Unbounded_String (Next);
+            if To_String (Cfg.Mission) /= "julgran" then
+               Put_Line ("--mission: unknown mission (julgran)");
+               GNAT.OS_Lib.OS_Exit (1);
+            end if;
          elsif A = "--orbit-rate" then
             Cfg.Orbit_Rate := Long_Float'Value (Next);
          elsif A = "--movie" then
@@ -304,6 +312,14 @@ begin
       I := I + 1;
    end loop;
 
+   --  julgransflygning: start near the formation (in a Gripen-class fighter, or on foot with --walk)
+   if To_String (Cfg.Mission) = "julgran" and then not Cfg.Walk_Start then
+      Cfg.Use_Pos := False;
+      Cfg.Airport := To_Unbounded_String ("ESDF");      --  Ronneby
+      Cfg.Runway := Null_Unbounded_String;
+      Cfg.Air_Ft := 0.0;
+      Cfg.Aircraft_Id := To_Unbounded_String ("gripen");
+   end if;
    Sim.Init (Cfg);
 
    --  OpenGL output uses GLX directly (fast path); on Wayland run through XWayland

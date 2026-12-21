@@ -994,6 +994,22 @@ package body Menus is
    begin
       Sim.Use_Real_Clock;
    end M_Real_Time;
+   procedure M_Julgran_Fly (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.Start_Julgran (Watch => False);
+   end M_Julgran_Fly;
+   procedure M_Julgran_Watch (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.Start_Julgran (Watch => True);
+   end M_Julgran_Watch;
+   procedure M_End_Mission (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.End_Mission;
+   end M_End_Mission;
+
    procedure M_Bridge_Light (I : access Gtk_Menu_Item_Record'Class) is
    begin
       Activity.Bridge_Light := Activity.Bridge_Colour'Value (I.Get_Name);
@@ -1275,6 +1291,12 @@ package body Menus is
             M.Append (It);
          end;
       end loop;
+
+      M := Add_Menu ("_Missions");
+      Item (M, "_Julgransflygning: fly in the Christmas tree formation", M_Julgran_Fly'Access);
+      Item (M, "Julgransflygning: _watch from Scaniabadet, Malmö", M_Julgran_Watch'Access);
+      Separator (M);
+      Item (M, "_End mission", M_End_Mission'Access);
 
       M := Add_Menu ("_View");
       Item (M, "_Cockpit", M_Cockpit'Access);

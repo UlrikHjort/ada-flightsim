@@ -24,7 +24,7 @@
 -- ***************************************************************************
 
 --  Procedural 3D models of the aircraft (seen in external views).
---  The shape is chosen by the aircraft file ("shape c172" / "shape f16").
+--  The shape is chosen by the aircraft file ("shape c172" / "f16" / "delta" ...).
 with Math3D; use Math3D;
 with Aircraft;
 
@@ -34,7 +34,7 @@ package Plane_Model is
    procedure Draw (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real);
 
    --  Other aircraft (live traffic) in the same shapes, surfaces neutral
-   type Static_Shape is (Light_Single, Fighter);
+   type Static_Shape is (Light_Single, Fighter, Delta_Fighter);
    procedure Draw_Static (Shape : Static_Shape; Pos : Vec3; Body_To_ECEF : Mat3; Gear_Down : Boolean);
    --  their light points (nav, strobes, beacon); call inside Scenery.Begin_Lights / End_Lights
    procedure Draw_Static_Lights (Shape : Static_Shape);

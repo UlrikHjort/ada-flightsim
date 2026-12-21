@@ -42,6 +42,7 @@ with Nav; use type Nav.Station_Kind;
 with Traffic;
 with Activity;
 with Autopilot;
+with Formation;
 with Render_Ctx;
 with Geo;
 with Airports; use type Airports.Navaid_Kind;
@@ -1617,6 +1618,24 @@ package body HUD is
       end if;
       if not Sim.Walking then
          Autopilot_Strip (W);
+      end if;
+      if Formation.Active and then not Sim.Shot_Mode then
+         declare
+            N : Natural := 0;
+         begin
+            while Formation.Status (N + 1) /= "" loop
+               N := N + 1;
+            end loop;
+            declare
+               Lines : String_Array (1 .. N);
+            begin
+               for K in Lines'Range loop
+                  Lines (K) := U (Formation.Status (K));
+               end loop;
+               Font (14.0, Formation.Good, True);
+               Text_Box (16.0, 132.0, Lines, 14.0);
+            end;
+         end;
       end if;
       if Sim.Map_Range_NM > 0.0 and then not Sim.Walking
         and then not (Aircraft.Current.Panel = Aircraft.Glass and then Sim.Show_Panel)

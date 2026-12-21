@@ -1,0 +1,64 @@
+# Delta-canard light fighter (Gripen C class): single engine, fly-by-wire, short-field.
+# Figures from public specifications; aerodynamic derivatives are estimates
+# (based on the F-16 file, adjusted for the low-aspect-ratio delta).
+# Units: SI (kg, m, N, s), angles in degrees unless noted; coefficients per radian.
+name            Gripen C class (delta-canard fighter)
+shape           delta
+mass            8500                    # kg, about half internal fuel and two light missiles
+wing_area       25.5
+span            8.4
+chord           3.9
+inertia         7400 54000 60000
+
+cl0             0.08
+cl_alpha        3.6                     # delta: lower lift slope, high stall angle
+cl_q            5.0
+cl_elev         0.10
+cl_flap         0.15                    # leading-edge flaps and elevons together
+alpha_stall     32
+cd0             0.020
+cd_flap         0.02
+k_induced       0.14
+cd_gear         0.016
+cd_speedbrake   0.07
+cy_beta         -0.9
+cy_rudder       -0.09
+croll_beta      -0.06
+croll_p         -0.32
+croll_r         0.05
+croll_aileron   0.05
+cm0             0.0
+cm_alpha        -0.06                   # unstable airframe made flyable by the flight computer
+cm_q            -6.0
+cm_elev         0.45
+cm_flap         0.0
+cm_stall        -0.15
+cn_beta         0.11
+cn_p            -0.02
+cn_r            -0.32
+cn_aileron      0.0
+cn_rudder       0.045
+
+engine          jet
+jet             5000 54000 80500 2.8    # idle N, military N, afterburner N, spool seconds
+flaps           1 15 10
+retractable_gear 3.0
+mach_effects    yes
+fbw             9.0 -3.0 26 260         # g max, g min, alpha limit deg, roll rate deg/s
+
+gear_height     1.50 0.08
+crash_sink      4.5
+#        x      y      z      spring   damper  mu_lat kind
+contact  4.00   0.0    1.58   220000   20000   0.7    nose
+contact  -0.95  -1.10  1.50   360000   32000   0.9    main
+contact  -0.95  1.10   1.50   360000   32000   0.9    main
+contact  -7.20  0.0    0.10   500000   40000   0.5    tail
+contact  -3.90  -4.30  0.00   500000   40000   0.5    tip
+contact  -3.90  4.30   0.00   500000   40000   0.5    tip
+contact  7.00   0.0    0.35   500000   40000   0.5    nose_cone
+
+eye             4.40 0.0 -0.95
+panel           hud
+asi             800 0 0 0 0 0
+chase_distance  30
+air_start       300 0.35

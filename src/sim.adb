@@ -51,6 +51,7 @@ with Joystick;
 with Sound;
 with Capture;
 with Traffic;
+with Formation;
 with Autopilot;
 with Movers;
 with Sea_Life;
@@ -199,7 +200,9 @@ package body Sim is
       View := C.Start_View;
       Shot_Mode := Length (C.Shot_Path) > 0;
       if C.Orbit_Set then
-         View := Orbit;
+         if C.Start_View /= Formation_View then
+            View := Orbit;
+         end if;
          Orbit_Az := C.Orbit_Az;
          Orbit_El := C.Orbit_El;
          Orbit_Dist := C.Orbit_Dist;
@@ -260,9 +263,25 @@ package body Sim is
       Sea_Life.Start (To_String (C.Data_Dir));
    end Init;
 
+   procedure Begin_Julgran (Watch : Boolean);
+   Form_Dist : Real := 420.0;
+   Auto_Log  : Real := 0.0;
+
+   --  C: cockpit, chase, orbit, and the whole formation when a mission flies one
+   procedure Next_View is
+   begin
+      View := (if View = View_Kind'Last then View_Kind'First else View_Kind'Succ (View));
+      if View = Formation_View and then not Formation.Active then
+         View := Cockpit;
+      end if;
+   end Next_View;
+
    procedure Reset_Aircraft is
    begin
       Place_At_Start;
+      if Formation.Active then
+         Begin_Julgran (Formation.Watching);      --  R in the mission: start the round again
+      end if;
    end Reset_Aircraft;
 
    --  from the terrain itself: the derived On_Ground/AGL are stale until the first step
@@ -364,6 +383,7 @@ package body Sim is
       Cfg.Runway := To_Unbounded_String (Runway);
       Cfg.Air_Ft := Air_Ft;
       Cfg.Use_Pos := False;
+      Formation.Stop;
       Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
       Weather.Refresh_Now;
       Choose_Start (Idx, Runway);
@@ -473,7 +493,7 @@ package body Sim is
 
       --  joystick buttons (WingMan Extreme Digital 3D layout)
       if Joystick.Pressed (1) then
-         View := (if View = View_Kind'Last then View_Kind'First else View_Kind'Succ (View));
+         Next_View;
       end if;
       if Joystick.Pressed (2) then
          Ctl.Flaps := Natural'Max (Ctl.Flaps - 1, 0);
@@ -511,8 +531,13 @@ package body Sim is
       if K_Orb_R then Orbit_Az := Orbit_Az + 60.0 * Dt; end if;
       if K_Orb_U then Orbit_El := Clamp (Orbit_El + 40.0 * Dt, -10.0, 85.0); end if;
       if K_Orb_D then Orbit_El := Clamp (Orbit_El - 40.0 * Dt, -10.0, 85.0); end if;
-      if K_Zoom_In then Orbit_Dist := Clamp (Orbit_Dist * (1.0 - 1.0 * Dt), 8.0, 2000.0); end if;
-      if K_Zoom_Out then Orbit_Dist := Clamp (Orbit_Dist * (1.0 + 1.0 * Dt), 8.0, 2000.0); end if;
+      if View = Formation_View then
+         if K_Zoom_In then Form_Dist := Clamp (Form_Dist * (1.0 - 1.0 * Dt), 60.0, 5000.0); end if;
+         if K_Zoom_Out then Form_Dist := Clamp (Form_Dist * (1.0 + 1.0 * Dt), 60.0, 5000.0); end if;
+      else
+         if K_Zoom_In then Orbit_Dist := Clamp (Orbit_Dist * (1.0 - 1.0 * Dt), 8.0, 2000.0); end if;
+         if K_Zoom_Out then Orbit_Dist := Clamp (Orbit_Dist * (1.0 + 1.0 * Dt), 8.0, 2000.0); end if;
+      end if;
    end Update_Controls;
 
    ------------------------------------------------------------------
@@ -583,6 +608,114 @@ package body Sim is
       Walk_Lon := Walk_Lon + Sin (H) * V * Dt / (111_320.0 * Cos (Walk_Lat * Deg));
    end Walk_Update;
 
+   ------------------------------------------------------------------
+   --  Julgransflygning
+   ------------------------------------------------------------------
+   Scania_Lat : constant Real := 55.61743;
+   Scania_Lon : constant Real := 12.97445;
+   Pending_Julgran : Boolean := False;
+   Pending_Watch   : Boolean := False;
+
+   procedure Begin_Julgran (Watch : Boolean) is
+   begin
+      Formation.Start (Watch);
+      if Cfg.Orbit_Set and then Cfg.Start_View = Formation_View then
+         Form_Dist := Cfg.Orbit_Dist;          --  --orbit AZ,EL,DIST also places the formation view
+      end if;
+      --  the clock from this year's timetable (Rønne 13:30 ... Malmö 14:14), on the simulated day
+      declare
+         J   : constant Real := Clock_J2000;
+         Day : constant Real := Real'Floor ((J + 43_200.0) / 86_400.0) * 86_400.0 - 43_200.0;
+      begin
+         Shift_Clock (Day + Formation.Start_Clock_UTC - J);
+      end;
+      if Watch then
+         Walking := True;
+         Plane_Hidden := True;
+         Walk_Lat := Scania_Lat;
+         Walk_Lon := Scania_Lon;
+         --  face the formation as it comes down the coast from Landskrona
+         declare
+            Lat, Lon, Alt, Hdg : Real;
+         begin
+            Formation.Lead_Pose (Lat, Lon, Alt, Hdg);
+            Walk_Hdg := Arctan ((Lon - Walk_Lon) * Cos (Walk_Lat * Deg), Lat - Walk_Lat) / Deg;
+            if Walk_Hdg < 0.0 then
+               Walk_Hdg := Walk_Hdg + 360.0;
+            end if;
+         end;
+         Walk_Pitch := 8.0;
+         Flash ("Julgransflygning: the formation comes down the coast from Landskrona");
+      else
+         Walking := False;
+         Plane_Hidden := False;
+         --  450 m down the runway, so the ten wingmen have room in trail behind
+         declare
+            Lat : Real := Start_Lat;
+            Lon : Real := Start_Lon;
+            H   : Real;
+            Known : Boolean;
+         begin
+            Geo.Offset (Lat, Lon, 450.0 * Sin (Start_Hdg * Deg), 450.0 * Cos (Start_Hdg * Deg));
+            Terrain.Height_At (Lat, Lon, H, Known);
+            if not Known then
+               H := Terrain.Sample_Elevation (Lat, Lon);
+            end if;
+            Aircraft.Reset (Plane, Lat, Lon, H, Start_Hdg);
+            Chase_Yaw := Start_Hdg;
+         end;
+         Formation.Update (0.0, Plane, False, 0.0);     --  the wingmen line up behind at once
+         Flash ("Julgransflygning: you lead. Take off, follow the yellow lights; Rønne (Bornholm) at 13:30");
+      end if;
+   end Begin_Julgran;
+
+   procedure Start_Julgran (Watch : Boolean) is
+   begin
+      Formation.Stop;
+      Pending_Julgran := True;
+      Pending_Watch := Watch;
+      Walking := False;
+      Plane_Hidden := False;
+      if Watch then
+         Cfg.Use_Pos := True;
+         Start_Lat := Scania_Lat;
+         Start_Lon := Scania_Lon;
+         Start_Hdg := 0.0;
+         Start_Elev := 0.0;
+         Start_Info := To_Unbounded_String ("Julgransflygning, Scaniabadet, Malmö");
+      else
+         declare
+            Err : constant String := Set_Aircraft ("gripen");
+            Idx : constant Natural := Airports.Find ("ESDF");
+         begin
+            if Err /= "" then
+               Flash (Err);
+            end if;
+            Cfg.Use_Pos := False;
+            Cfg.Airport := To_Unbounded_String ("ESDF");
+            Cfg.Runway := Null_Unbounded_String;
+            if Idx > 0 then
+               Choose_Start (Idx, "");
+            end if;
+         end;
+      end if;
+      Cfg.Air_Ft := 0.0;
+      Weather.Set_Position (Start_Lat, Start_Lon);
+      Weather.Refresh_Now;
+      Place_At_Start;
+      Loading := True;
+      Load_Time := 0.0;
+   end Start_Julgran;
+
+   procedure End_Mission is
+   begin
+      if Formation.Active then
+         Formation.Stop;
+         Pending_Julgran := False;
+         Flash ("Mission ended");
+      end if;
+   end End_Mission;
+
    Shot_Wait  : Real := 0.0;
    Shot_Ready : Natural := 0;
    Shot_Draw  : Boolean := False;   --  screenshot mode draws nothing until the scenery is loaded
@@ -630,6 +763,38 @@ package body Sim is
 
       Wx := Weather.Current;
       Update_Controls (Dt);
+      if Cfg.Auto_Takeoff and then not Loading and then not Walking and then not Paused then
+         --  hidden, for recordings: take off and climb to 1500 ft at 300 kt, wings level
+         declare
+            Climb  : constant Boolean := not Plane.On_Ground or else Plane.IAS_Kt > 140.0;
+            Target : constant Real :=
+              (if not Climb then 0.0
+               elsif Plane.Alt / 0.3048 < 1300.0 then 10.0
+               else Clamp ((1500.0 - Plane.Alt / 0.3048) * 0.02 + 1.0, -3.0, 5.0));
+         begin
+            Ctl.Parking_Brake := False;
+            Ctl.Brake := 0.0;
+            Ctl.Throttle := (if Plane.On_Ground or else Plane.IAS_Kt < 200.0 then 1.0
+                             else Clamp (0.6 + (300.0 - Plane.IAS_Kt) * 0.02, 0.15, 0.95));
+            Ctl.Elevator := Clamp (0.04 * (Target - Plane.Pitch), -0.4, 0.4);
+            Ctl.Aileron := Clamp (-0.02 * Plane.Roll, -0.3, 0.3);
+            if Plane.AGL > 15.0 and then Ctl.Gear_Down then
+               Ctl.Gear_Down := False;
+            end if;
+            if Plane.AGL > 60.0 then
+               Ctl.Flaps := 0;
+            end if;
+            Auto_Log := Auto_Log + Dt;
+            if Auto_Log >= 1.0 then
+               Auto_Log := 0.0;
+               Put_Line ("auto-takeoff: IAS" & Integer'Image (Integer (Plane.IAS_Kt)) & " kt, AGL"
+                         & Integer'Image (Integer (Plane.AGL)) & " m, pitch" & Integer'Image (Integer (Plane.Pitch))
+                         & ", thr" & Integer'Image (Integer (Ctl.Throttle * 100.0)) & "%, N1"
+                         & Integer'Image (Integer (Plane.N1 * 100.0)) & "%, brake "
+                         & Boolean'Image (Ctl.Parking_Brake) & Real'Image (Ctl.Brake));
+            end if;
+         end;
+      end if;
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Autopilot.Update (Plane, Ctl, Pilot_Stick, Dt * Sim_Rate);
       end if;
@@ -653,13 +818,23 @@ package body Sim is
          then
             Loading := False;
             Place_At_Start;
+            if Length (Cfg.Mission) > 0 and then To_String (Cfg.Mission) = "julgran" then
+               Cfg.Mission := Null_Unbounded_String;      --  once, at the first start
+               Pending_Julgran := True;
+               Pending_Watch := Cfg.Walk_Start;
+            end if;
             if Cfg.Walk_Start then
+               Cfg.Walk_Start := False;          --  only at the first start, not after a relocation
                Walking := True;
                Plane_Hidden := True;
                Walk_Lat := Cfg.Pos_Lat;
                Walk_Lon := Cfg.Pos_Lon;
                Walk_Hdg := Cfg.Pos_Hdg;
                Flash ("On foot: arrows walk (Shift runs), PgUp/PgDn look, + - pace");
+            end if;
+            if Pending_Julgran then
+               Pending_Julgran := False;
+               Begin_Julgran (Pending_Watch);
             end if;
             if Cfg.Start_AP and then Cfg.Air_Ft > 0.0 then
                Aircraft.Step (Plane, Ctl, Wx, 0.001);
@@ -685,13 +860,36 @@ package body Sim is
             Was_On_Ground : constant Boolean := Plane.On_Ground;
             Sink : constant Real := Plane.V_NED.Z;
          begin
-            Aircraft.Step (Plane, Ctl, Wx, Dt * Sim_Rate);
+            declare
+               Left : Real := Dt * Sim_Rate;     --  in pieces: Step takes at most 0.1 s (slow movie frame rates)
+            begin
+               loop
+                  Aircraft.Step (Plane, Ctl, Wx, Real'Min (Left, 0.1));
+                  Left := Left - 0.1;
+                  exit when Left <= 1.0E-6;
+               end loop;
+            end;
             if Plane.On_Ground and not Was_On_Ground then
                Sound.Touchdown (Sink);
             end if;
          end;
          Weather.Set_Position (Plane.Lat, Plane.Lon);
       end if;
+      if Formation.Active and then not Loading and then not Paused and then Dialogs_Open = 0 then
+         declare
+            J : constant Real := Clock_J2000 + 43_200.0;
+         begin
+            Formation.Update (Dt * Sim_Rate, Plane, not Walking and then not Plane.Crashed,
+                              J - Real'Floor (J / 86_400.0) * 86_400.0);
+         end;
+      end if;
+      declare
+         M : constant String := Formation.Take_Message;
+      begin
+         if M /= "" then
+            Flash (M);
+         end if;
+      end;
       --  screenshot mode: shoot when the scenery around the camera has finished loading
       if Shot_Mode and then not Loading and then not Shot_Taken then
          Shot_Wait := Shot_Wait + Dt;
@@ -844,6 +1042,33 @@ package body Sim is
                Up := -(Body_ECEF * D_B);
                Fov := 62.0;
             end;
+         when Formation_View =>
+            --  the whole formation from outside: orbit keys turn, zoom keys move in and out
+            declare
+               Tgt  : constant Vec3 := (if Formation.Active then Formation.Centre else Plane_ECEF);
+               TG   : constant Geo.Geodetic := Geo.To_Geodetic (Tgt);
+               TN2E : constant Mat3 := NED_To_ECEF (TG.Lat, TG.Lon);
+               Az   : constant Real := (Formation.Heading + Orbit_Az) * Deg;
+               El   : constant Real := Clamp (Orbit_El + 18.0, -10.0, 85.0) * Deg;
+               Off_NED : constant Vec3 := (-Cos (Az) * Cos (El) * Form_Dist, -Sin (Az) * Cos (El) * Form_Dist,
+                                           -Sin (El) * Form_Dist);
+               Up_E : constant Vec3 := TN2E * Vec3'(0.0, 0.0, -1.0);
+            begin
+               Cam := Tgt + TN2E * Off_NED;
+               declare
+                  G : constant Geo.Geodetic := Geo.To_Geodetic (Cam);
+                  H : Real;
+                  Known : Boolean;
+               begin
+                  Terrain.Height_At (G.Lat, G.Lon, H, Known);
+                  if Known and then G.Alt < H + 2.0 then
+                     Cam := Geo.To_ECEF ((G.Lat, G.Lon, H + 2.0));
+                  end if;
+               end;
+               Fwd := Normalize (Tgt - Cam);
+               Right := Normalize (Cross (Fwd, Up_E));
+               Up := Cross (Right, Fwd);
+            end;
          when Chase | Orbit =>
             declare
                Az   : constant Real :=
@@ -950,6 +1175,7 @@ package body Sim is
                Vector_Tiles.Draw;
                Scenery.Draw;
                Traffic.Draw;
+               Formation.Draw;
                Movers.Draw (Near => Pass = 2);
                if (View /= Cockpit or else Walking) and then not Plane_Hidden then
                   Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
@@ -957,6 +1183,7 @@ package body Sim is
                Scenery.Draw_Lights;
                Vector_Tiles.Draw_Lights;
                Traffic.Draw_Lights;
+               Formation.Draw_Lights;
                Movers.Draw_Lights (Near => Pass = 2);
                Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
                if Pass = 2 then
@@ -1093,7 +1320,7 @@ package body Sim is
          elsif Is_Char ('p') then
             Ctl.Parking_Brake := not Ctl.Parking_Brake;
          elsif Is_Char ('c') then
-            View := (if View = View_Kind'Last then View_Kind'First else View_Kind'Succ (View));
+            Next_View;
          elsif Is_Char ('r') then
             --  reset only on a second R within 3 seconds
             if Reset_Armed > 0.0 then

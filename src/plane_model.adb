@@ -46,10 +46,15 @@ package body Plane_Model is
    Canopy  : constant Vec3 := (0.30, 0.26, 0.14);
    Nozzle  : constant Vec3 := (0.22, 0.21, 0.20);
 
+   --  Gripen-class colours
+   Gripen   : constant Vec3 := (0.50, 0.53, 0.56);
+   Gripen_D : constant Vec3 := (0.42, 0.45, 0.48);
+
+   --  on the delta: Aileron_L/R are the elevons, Elevator_L/R the canards
    type Part_Kind is (Fuselage, Prop, Lights, Gear, Flame,
                       Aileron_L, Aileron_R, Flap_L, Flap_R, Elevator_L, Elevator_R, Rudder_M);
    type Shape_Meshes is array (Part_Kind) of Mesh;
-   C172, F16 : Shape_Meshes;
+   C172, F16, Delta_M : Shape_Meshes;
 
    --  hinge positions (body frame: x fwd, y right, z down)
    type Hinge_Array is array (Part_Kind) of Vec3;
@@ -62,6 +67,10 @@ package body Plane_Model is
      (Aileron_L => (-3.05, -2.0, 0.0), Aileron_R => (-3.05, 2.0, 0.0),
       Elevator_L => (-6.3, -1.7, 0.05), Elevator_R => (-6.3, 1.7, 0.05),
       Rudder_M => (-6.85, 0.0, -1.9), others => Zero3);
+   Delta_Hinge : constant Hinge_Array :=
+     (Aileron_L => (-4.55, -2.5, 0.05), Aileron_R => (-4.55, 2.5, 0.05),
+      Elevator_L => (2.6, -1.0, -0.25), Elevator_R => (2.6, 1.0, -0.25),
+      Rudder_M => (-6.45, 0.0, -1.95), others => Zero3);
 
    procedure Build_C172 is
       B : Builder;
@@ -214,10 +223,102 @@ package body Plane_Model is
       Upload (B, F16 (Flame));
    end Build_F16;
 
+
+   --  Delta-canard light fighter (Gripen class): 14 m long, 8.4 m span, close-coupled canards
+   procedure Build_Delta is
+      B : Builder;
+      procedure Wing (Sgn : Real) is
+         function W (X, Y, Z : Real) return Vec3 is ((X, Sgn * Y, Z));
+      begin
+         --  delta wing with a straight trailing edge (elevons hinge on it)
+         Plate (B, W (1.2, 0.75, 0.05), W (-3.5, 4.15, 0.05), W (-4.55, 4.15, 0.05), W (-4.55, 0.75, 0.05),
+                0.14, Gripen, Up_N);
+         --  wing-tip missile rail and a small missile
+         Rod (B, W (-1.6, 4.25, 0.05), W (-4.3, 4.25, 0.05), 0.065, White);
+         Plate (B, W (-3.8, 4.25, 0.05), W (-4.2, 4.5, 0.05), W (-4.4, 4.5, 0.05), W (-4.2, 4.25, 0.05),
+                0.02, White, Up_N);
+      end Wing;
+   begin
+      Loft (B, ((7.0, 0.02, 0.02, 0.05), (6.2, 0.26, 0.28, 0.02), (5.2, 0.48, 0.52, 0.0),
+                (3.8, 0.62, 0.62, 0.0), (1.5, 0.72, 0.66, 0.0), (-2.0, 0.72, 0.64, 0.0),
+                (-5.0, 0.62, 0.58, -0.02), (-6.6, 0.50, 0.50, -0.05), (-6.9, 0.46, 0.46, -0.05)), Gripen, 12);
+      Loft (B, ((-6.85, 0.47, 0.47, -0.05), (-7.4, 0.42, 0.42, -0.05)), Nozzle, 12);
+      --  intakes (both sides) and their mouths
+      for Sgn in -1 .. 1 loop
+         if Sgn /= 0 then
+            declare
+               Y : constant Real := 0.78 * Real (Sgn);
+            begin
+               Box (B, (1.6, Y, 0.12), (2.4, 0.24, 0.38), Gripen_D);
+               Box (B, (4.02, Y, 0.12), (0.04, 0.20, 0.33), Dark);
+            end;
+         end if;
+      end loop;
+      Loft (B, ((5.6, 0.04, 0.04, -0.50), (5.0, 0.32, 0.30, -0.62), (3.9, 0.40, 0.40, -0.68),
+                (2.7, 0.30, 0.30, -0.60), (2.0, 0.05, 0.05, -0.48)), Canopy, 12);
+      Loft (B, ((2.6, 0.30, 0.22, -0.48), (-1.5, 0.34, 0.24, -0.50), (-4.5, 0.26, 0.20, -0.46)), Gripen, 8);  --  spine
+      Wing (1.0);
+      Wing (-1.0);
+      --  vertical fin
+      Plate (B, (-3.4, 0.0, -0.55), (-5.7, 0.0, -3.35), (-6.6, 0.0, -3.35), (-6.4, 0.0, -0.55),
+             0.12, Gripen, Side_N);
+      Upload (B, Delta_M (Fuselage));
+
+      --  elevons, around their hinges on the trailing edge
+      Clear (B);
+      Plate (B, (0.0, -1.7, 0.0), (0.0, 1.6, 0.0), (-0.55, 1.6, 0.0), (-0.55, -1.7, 0.0), 0.06, Gripen, Up_N);
+      Upload (B, Delta_M (Aileron_R));
+      Clear (B);
+      Plate (B, (0.0, -1.6, 0.0), (0.0, 1.7, 0.0), (-0.55, 1.7, 0.0), (-0.55, -1.6, 0.0), 0.06, Gripen, Up_N);
+      Upload (B, Delta_M (Aileron_L));
+      --  all-moving canards, pivot near their middle
+      Clear (B);
+      Plate (B, (0.75, -0.25, 0.0), (-0.15, 1.55, 0.0), (-0.75, 1.55, 0.0), (-0.75, -0.25, 0.0), 0.07, Gripen, Up_N);
+      Upload (B, Delta_M (Elevator_R));
+      Clear (B);
+      Plate (B, (0.75, 0.25, 0.0), (-0.15, -1.55, 0.0), (-0.75, -1.55, 0.0), (-0.75, 0.25, 0.0), 0.07, Gripen, Up_N);
+      Upload (B, Delta_M (Elevator_L));
+      Clear (B);
+      Plate (B, (0.0, 0.0, 1.4), (0.0, 0.0, -1.35), (-0.40, 0.0, -1.35), (-0.40, 0.0, 1.4), 0.08, Gripen, Side_N);
+      Upload (B, Delta_M (Rudder_M));
+
+      --  landing gear (short, main legs fold into the fuselage)
+      Clear (B);
+      Rod (B, (4.0, 0.0, 0.6), (4.0, 0.0, 1.30), 0.06, Grey);
+      Box (B, (4.0, 0.0, 1.32), (0.26, 0.10, 0.26), Dark);
+      for Sgn in -1 .. 1 loop
+         if Sgn /= 0 then
+            Rod (B, (-0.9, 0.5 * Real (Sgn), 0.55), (-0.95, 1.1 * Real (Sgn), 1.22), 0.08, Grey);
+            Box (B, (-0.95, 1.1 * Real (Sgn), 1.25), (0.33, 0.11, 0.33), Dark);
+         end if;
+      end loop;
+      Upload (B, Delta_M (Gear));
+
+      Clear (B);
+      Vertex (B, (-3.9, -4.3, 0.05), (0.25, 3.0, 0.0), (1.0, 0.1, 0.05));
+      Vertex (B, (-3.9, 4.3, 0.05), (0.25, 3.0, 0.0), (0.1, 1.0, 0.2));
+      Vertex (B, (-6.6, 0.0, -3.35), (0.25, 3.0, 2.0), (1.0, 1.0, 1.0));
+      Vertex (B, (-0.5, 0.0, -0.72), (0.25, 3.0, 3.0), (1.0, 0.15, 0.05));
+      Upload (B, Delta_M (Lights));
+
+      Clear (B);
+      for K in 0 .. 9 loop
+         declare
+            X : constant Real := -7.5 - Real (K) * 0.42;
+            T : constant Real := Real (K) / 9.0;
+         begin
+            Vertex (B, (X, 0.0, -0.05), (0.8 - 0.55 * T, 2.0, 0.0),
+                    (1.0, 0.75 - 0.4 * T, 0.35 - 0.3 * T + (if K mod 3 = 0 then 0.4 else 0.0)));
+         end;
+      end loop;
+      Upload (B, Delta_M (Flame));
+   end Build_Delta;
+
    procedure Init_GL is
    begin
       Build_C172;
       Build_F16;
+      Build_Delta;
    end Init_GL;
 
    procedure Draw_Fixed_Wing (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real);
@@ -249,9 +350,11 @@ package body Plane_Model is
    end Draw;
 
    procedure Draw_Fixed_Wing (Pos : Vec3; Body_To_ECEF : Mat3; S : Aircraft.State; Prop_Angle : Real) is
-      Is_F16 : constant Boolean := To_String (Aircraft.Current.Shape) = "f16";
-      Parts  : constant Shape_Meshes := (if Is_F16 then F16 else C172);
-      Hinge  : constant Hinge_Array := (if Is_F16 then F16_Hinge else C172_Hinge);
+      Is_Delta : constant Boolean := To_String (Aircraft.Current.Shape) = "delta";
+      Is_F16 : constant Boolean := To_String (Aircraft.Current.Shape) = "f16" or else Is_Delta;
+      Parts  : constant Shape_Meshes := (if Is_Delta then Delta_M elsif Is_F16 then F16 else C172);
+      Hinge  : constant Hinge_Array :=
+        (if Is_Delta then Delta_Hinge elsif Is_F16 then F16_Hinge else C172_Hinge);
       procedure Part (K : Part_Kind; Rot : Mat3) is
       begin
          Scenery.Begin_Lit (Render_Ctx.Model (Pos + Body_To_ECEF * Hinge (K), Body_To_ECEF * Rot));
@@ -262,7 +365,17 @@ package body Plane_Model is
       X_Axis : constant Vec3 := (1.0, 0.0, 0.0);
    begin
       Part (Fuselage, Identity3);
-      if Is_F16 then
+      if Is_Delta then
+         --  elevons (roll + pitch), canards (pitch: leading edge up to raise the nose)
+         Part (Aileron_L, Axis_Rot (Y_Axis, -S.Ail_Out * 0.35 + S.Elev_Out * 0.25));
+         Part (Aileron_R, Axis_Rot (Y_Axis, S.Ail_Out * 0.35 + S.Elev_Out * 0.25));
+         Part (Elevator_L, Axis_Rot (Y_Axis, -S.Elev_Out * 0.30));
+         Part (Elevator_R, Axis_Rot (Y_Axis, -S.Elev_Out * 0.30));
+         Part (Rudder_M, Axis_Rot (Z_Axis, -S.Rud_Out * 0.4));
+         if S.Gear_Pos > 0.25 then
+            Part (Gear, Identity3);
+         end if;
+      elsif Is_F16 then
          --  flaperons (roll + flaps), all-moving tail (pitch + differential roll)
          Part (Aileron_L, Axis_Rot (Y_Axis, -S.Ail_Out * 0.35 - S.Flap_Deg * Deg));
          Part (Aileron_R, Axis_Rot (Y_Axis, S.Ail_Out * 0.35 - S.Flap_Deg * Deg));
@@ -290,8 +403,10 @@ package body Plane_Model is
    end Draw_Fixed_Wing;
 
    procedure Draw_Static (Shape : Static_Shape; Pos : Vec3; Body_To_ECEF : Mat3; Gear_Down : Boolean) is
-      Parts : constant Shape_Meshes := (if Shape = Fighter then F16 else C172);
-      Hinge : constant Hinge_Array := (if Shape = Fighter then F16_Hinge else C172_Hinge);
+      Parts : constant Shape_Meshes :=
+        (case Shape is when Fighter => F16, when Delta_Fighter => Delta_M, when Light_Single => C172);
+      Hinge : constant Hinge_Array :=
+        (case Shape is when Fighter => F16_Hinge, when Delta_Fighter => Delta_Hinge, when Light_Single => C172_Hinge);
    begin
       for K in Part_Kind loop
          if K not in Lights | Flame and then (K /= Gear or else Gear_Down) then
@@ -303,6 +418,8 @@ package body Plane_Model is
 
    procedure Draw_Static_Lights (Shape : Static_Shape) is
    begin
-      Draw ((if Shape = Fighter then F16 (Lights) else C172 (Lights)), GL.GL_POINTS);
+      Draw ((case Shape is
+                when Fighter => F16 (Lights), when Delta_Fighter => Delta_M (Lights),
+                when Light_Single => C172 (Lights)), GL.GL_POINTS);
    end Draw_Static_Lights;
 end Plane_Model;

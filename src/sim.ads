@@ -32,7 +32,7 @@ with Weather;
 
 package Sim is
 
-   type View_Kind is (Cockpit, Chase, Orbit);
+   type View_Kind is (Cockpit, Chase, Orbit, Formation_View);
 
    type Config is record
       Airport    : Unbounded_String := To_Unbounded_String ("EKCH");
@@ -48,6 +48,8 @@ package Sim is
       Orbit_Rate : Real := 0.0;                --  deg/s the orbit camera turns by itself
       Movie_S    : Real := 0.0;                --  > 0 with Shot_Path: render this many seconds as PNG frames
       Movie_Fps  : Real := 15.0;
+      Auto_Takeoff : Boolean := False;         --  hidden, for recordings: the computer takes off
+      Mission    : Unbounded_String;           --  "julgran": the Christmas tree formation
       Walk_Start : Boolean := False;           --  secret --walk: start on foot (at Scaniabadet, Malmö)               --  (fixed time step, PATH-0001.png ...)
       No_Sound   : Boolean := False;
       No_OSM     : Boolean := False;
@@ -91,6 +93,11 @@ package Sim is
    Walking    : Boolean := False;
    Walk_Lat, Walk_Lon, Walk_Hdg : Real := 0.0;
    procedure Toggle_Walk;
+
+   --  Julgransflygning (Christmas tree formation): lead it from the runway at
+   --  Ronneby, or watch it from Scaniabadet in Malmö.  Moves there, loads, starts.
+   procedure Start_Julgran (Watch : Boolean);
+   procedure End_Mission;
    function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)
 
