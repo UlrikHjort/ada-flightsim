@@ -31,15 +31,25 @@
 --  250 kt limit below FL100, and scores the landing.  The autopilot in route
 --  mode (D) follows the route, the altitudes and the speeds.
 with Aircraft;
+with Ada.Strings.Unbounded;
 
 package Atc_Flight is
 
    Active : Boolean := False;
 
+   --  the weather of a flight: the live reports, or a made-up METAR -
+   --  everywhere (gusty crosswind at the destination's runway, low cloud and
+   --  rain), or only at the destination (fog, below minimums: divert)
+   type Wx_Scenario is (Live, Gusty_Crosswind, Low_Cloud, Fog_At_Destination);
+   function Scenario_Metar (Kind : Wx_Scenario; Airport_Idx : Positive) return String;
+
+   --  fog at the destination: where, and its METAR (for the sim to show it close by)
+   function Fog_Field (Lat, Lon : out Long_Float; Raw : out Ada.Strings.Unbounded.Unbounded_String) return Boolean;
+
    --  a new flight: the aircraft stands on runway Rwy_Ident of the departure
    --  airport (threshold Lat/Lon, runway heading Hdg); Aircraft_Id "b737" ...
    procedure Start (Dep_Idx, Dest_Idx : Positive; Rwy_Ident : String;
-                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String);
+                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String; Wx : Wx_Scenario := Live);
    procedure Stop;
 
    --  each frame while Active
@@ -60,7 +70,8 @@ package Atc_Flight is
 
    --  talking back.  Enter: read back the clearance the controller waits
    --  for, or else send the request chosen with Tab (descent, direct to the
-   --  point after the next, a higher or lower level, another runway)
+   --  point after the next, a higher or lower level, another runway; below
+   --  minimums at the destination: divert to the alternate or approach anyway)
    procedure Talk;
    procedure Next_Request;
 

@@ -100,7 +100,9 @@ package Sim is
 
    --  A flight with ATC from one airport (ICAO) to another in an aircraft
    --  ("b737"); "" on success, else an error message.  Moves there, loads, starts.
-   function Start_Flight (From, To, Aircraft_Id : String) return String;
+   --  Wx: 0 live weather, 1 gusty crosswind, 2 low cloud and rain, 3 fog at the
+   --  destination (Atc_Flight.Wx_Scenario)
+   function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0) return String;
    procedure End_Mission;
    function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)

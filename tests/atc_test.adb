@@ -72,6 +72,8 @@ procedure Atc_Test is
    function Has (S, Sub : String) return Boolean is (Ada.Strings.Fixed.Index (S, Sub) > 0);
 begin
    Airports.Load ("cache");
+   --  every station reports this (no network): light wind along Visby's runway 03
+   Weather.Set_Fixed_Metar ("ESSV 221150Z 03008KT 9999 FEW030 05/01 Q1012");
    Dep := Airports.Find ("ESSA");
    Dest := Airports.Find ("ESSV");
    Airports.Runway_Start (Dep, "", 0.0, Lat, Lon, Elev, Hdg, Chosen);
@@ -101,7 +103,7 @@ begin
       end;
       exit when Has (Atc_Flight.Status (1), "landed") or else S.Crashed;
       --  read back each clearance 3 s after it (Enter)
-      if Has (Atc_Flight.Status (4), "Enter: read back") then
+      if Has (Atc_Flight.Status (5), "Enter: read back") then
          RB_Delay := RB_Delay + Dt;
          if RB_Delay > 3.0 then
             Atc_Flight.Talk;
@@ -112,10 +114,10 @@ begin
          RB_Delay := 0.0;
       end if;
       --  in the climb: ask for a higher level (Tab until it is offered, Enter)
-      if not Asked and then T > 240.0 and then Has (Atc_Flight.Status (4), "Tab:") then
+      if not Asked and then T > 240.0 and then Has (Atc_Flight.Status (5), "Tab:") then
          for K in 1 .. 6 loop
             Atc_Flight.Next_Request;
-            exit when Has (Atc_Flight.Status (4), "request higher");
+            exit when Has (Atc_Flight.Status (5), "request higher");
          end loop;
          Atc_Flight.Talk;
          Asked := True;
@@ -222,6 +224,57 @@ begin
    Check (Has (Atc_Flight.Status (3), " 0 read-backs missed") and then Readbacks >= 8,
           "every clearance read back (" & Img (Real (Readbacks)) & " )");
    Atc_Flight.Stop;
+
+   --  fog at the destination: below minimums, the controller says so and, with
+   --  no decision from the pilot, diverts the flight to the alternate
+   Put_Line ("=== fog at the destination");
+   declare
+      Heard_Below, Heard_Divert : Boolean := False;
+   begin
+      Load_Model ("data/aircraft/b737.acf");
+      Reset (S, 58.90, 18.35, 40.0, 180.0);           --  150 km north of Visby
+      S.Alt := 15_000.0 * 0.3048;
+      S.Q := From_Euler (0.0, 1.0 * Deg, 180.0 * Deg);
+      S.V_NED := (-280.0 * 0.5144, 0.0, 0.0);
+      S.Gear_Pos := 0.0;
+      C := (others => <>);
+      C.Gear_Down := False;
+      C.Throttle := 0.6;
+      Step (S, C, W, 0.1);
+      Atc_Flight.Start (Dep, Dest, "01L", Lat, Lon, Hdg, "b737", Atc_Flight.Fog_At_Destination);
+      Check (Autopilot.Toggle (S) = "", "autopilot on");
+      Check (Autopilot.Toggle_AT (S) = "", "autothrottle on");
+      Autopilot.Lateral := Autopilot.Route;
+      T := 0.0;
+      while T < 40.0 * 60.0 and then not Heard_Divert loop
+         Atc_Flight.Update (Dt, S);
+         declare
+            M : constant String := Atc_Flight.Take_Message;
+         begin
+            if M /= "" then
+               Put_Line ("  [" & Img (T / 60.0) & " min] " & M);
+               Heard_Below := Heard_Below or else Has (M, "below minimums");
+               Heard_Divert := Heard_Divert or else Has (M, "Divert to");
+            end if;
+         end;
+         if Has (Atc_Flight.Status (5), "Enter: read back") then
+            Atc_Flight.Talk;
+         end if;
+         if Autopilot.Lateral = Autopilot.Route and then Atc_Flight.Route_Active then
+            Autopilot.Route_Hdg := Atc_Flight.Steer_Heading;
+         end if;
+         Autopilot.Set_Target_Altitude (Atc_Flight.Assigned_Ft, S.Alt / 0.3048);
+         Autopilot.Spd_Sel := Real'Rounding (Atc_Flight.Target_Kt (S));
+         Autopilot.Update (S, C, 0.0, Dt);
+         Step (S, C, W, Dt);
+         T := T + Dt;
+      end loop;
+      Put_Line ("  | " & Atc_Flight.Status (1));
+      Put_Line ("  | " & Atc_Flight.Status (4));
+      Check (Heard_Below, "told: below minimums");
+      Check (Heard_Divert and then not Has (Atc_Flight.Status (1), "ESSV"), "diverted to the alternate");
+      Atc_Flight.Stop;
+   end;
 
    --  the other aircraft on the frequency
    Put_Line ("=== traffic on the frequency");

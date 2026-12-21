@@ -75,6 +75,13 @@ package Weather is
    function Forced_Station return String;
    procedure Shutdown;
 
+   --  The report of one station, fetched in the background (a flight's
+   --  destination or alternate): Request_Report starts it, Report gives it
+   --  once there (Ready); Raw = "" when the station has none.  With a fixed
+   --  METAR every station reports that.
+   procedure Request_Report (Ident : String);
+   procedure Report (Ident : String; Raw : out Unbounded_String; Ready : out Boolean);
+
    --  Wind vector (m/s, North-East-Down, the direction the air moves to)
    --  at a height above ground, including a simple boundary-layer profile.
    function Wind_NED (C : Conditions; AGL : Real) return Vec3;

@@ -1022,7 +1022,7 @@ package body Menus is
    --  plan a flight: from, to and the aircraft
    Fl_From, Fl_To : Gtk_Entry;
    Fl_Info        : Gtk_Label;
-   Fl_Air         : Gtk_Combo_Box_Text;
+   Fl_Air, Fl_Wx  : Gtk_Combo_Box_Text;
    Fl_Ids         : array (1 .. 32) of Ada.Strings.Unbounded.Unbounded_String;
 
    procedure Fl_Update (E : access Gtk_Entry_Record'Class) is
@@ -1090,10 +1090,18 @@ package body Menus is
          End_Search (Search);
       end if;
       G.Attach (Fl_Air, 1, 2, 3, 1);
+      G.Attach (Label ("Weather"), 0, 3);
+      Gtk_New (Fl_Wx);
+      Fl_Wx.Append_Text ("Live (the real reports)");
+      Fl_Wx.Append_Text ("Gusty crosswind at the destination");
+      Fl_Wx.Append_Text ("Low cloud and rain");
+      Fl_Wx.Append_Text ("Fog at the destination: below minimums, divert");
+      Fl_Wx.Set_Active (0);
+      G.Attach (Fl_Wx, 1, 3, 3, 1);
       G.Attach (Label ("<small>The controller gives the clearance, the climb, the route over VORs, the descent"
                        & ASCII.LF & "and radar vectors to the ILS (Enter in a field shows the airport); F4 repeats a call. With the autopilot on (A, Y),"
                        & ASCII.LF & "D lets it fly the route, the altitudes and the speeds.</small>", True),
-                0, 3, 4, 1);
+                0, 4, 4, 1);
       Fl_Update (Fl_From);
       W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
       W := D.Add_Button ("Fly", Gtk_Response_OK);
@@ -1104,7 +1112,8 @@ package body Menus is
             Err : constant String := Sim.Start_Flight
               (Ada.Characters.Handling.To_Upper (Trim (Fl_From.Get_Text, Ada.Strings.Both)),
                Ada.Characters.Handling.To_Upper (Trim (Fl_To.Get_Text, Ada.Strings.Both)),
-               To_String (Fl_Ids (Integer (Fl_Air.Get_Active) + 1)));
+               To_String (Fl_Ids (Integer (Fl_Air.Get_Active) + 1)),
+               Natural (Integer'Max (0, Integer (Fl_Wx.Get_Active))));
          begin
             if Err /= "" then
                Message (Err);

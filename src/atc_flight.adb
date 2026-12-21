@@ -269,7 +269,12 @@ package body Atc_Flight is
    Clearance_Read : Boolean := False;
 
    --  requests: chosen with Tab, sent with Enter
-   type Request is (Req_None, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway);
+   type Request is (Req_None, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway, Req_Divert, Req_Anyway);
+
+   --  below minimums at the destination: the decision (divert or try), and the diversion
+   Decision_Pending, Decision_Said, Approach_Anyway, Diverted, Said_Wind : Boolean := False;
+   Decision_Wait : Real := 0.0;
+   Alt_I, Alt_For : Natural := 0;     --  the alternate, for which destination
    Chosen_Req : Request := Req_None;
    Reply_To   : Request := Req_None;     --  sent, the answer still to come
    Reply_Wait : Real := 0.0;
@@ -309,23 +314,54 @@ package body Atc_Flight is
       elsif Country = "GB" then "London control"
       else Place (Dep) & " control");
 
-   function Wind_Shown return String is
-      W : constant Weather.Conditions := Weather.Current;
+   ------------------------------------------------------------------
+   --  The weather at the destination: its own METAR (or a scenario's)
+   ------------------------------------------------------------------
+   Dest_Wx       : Weather.Conditions;
+   Dest_Wx_Valid : Boolean := False;
+   Dest_Asked    : Boolean := False;      --  a report is on its way
+   Override_For  : Unbounded_String;      --  scenario: this airport reports Override_Raw
+   Override_Raw  : Unbounded_String;
+
+   --  the weather to land in: the destination's report when there is one
+   function Land_Wx return Weather.Conditions is
+     (if Dest_Wx_Valid then Dest_Wx else Weather.Current);
+
+   --  lowest broken / overcast / obscured layer, ft above the field (99_999 none)
+   function Ceiling_Ft (C : Weather.Conditions) return Real is
+      use type Weather.Cover_Kind;
+      Lowest : Real := 99_999.0;
+   begin
+      for K in 1 .. C.N_Layers loop
+         if C.Layers (K).Cover in Weather.Broken | Weather.Overcast | Weather.Obscured then
+            Lowest := Real'Min (Lowest, C.Layers (K).Base_M / 0.3048);
+         end if;
+      end loop;
+      return Lowest;
+   end Ceiling_Ft;
+
+   --  CAT I ILS: 200 ft and 550 m; a visual approach: 1000 ft and 5 km
+   function Above_Minimums (C : Weather.Conditions; With_ILS : Boolean) return Boolean is
+     (C.Visibility_M >= (if With_ILS then 550.0 else 5_000.0)
+      and then Ceiling_Ft (C) >= (if With_ILS then 200.0 else 1_000.0));
+
+   function Wind_Shown (W : Weather.Conditions := Weather.Current) return String is
    begin
       if W.Wind_Kt < 2.0 then
          return "wind calm";
       end if;
-      return "wind " & Three (Real'Rounding (W.Wind_From / 10.0) * 10.0) & "/" & I (W.Wind_Kt) & " kt";
+      return "wind " & Three (Real'Rounding (W.Wind_From / 10.0) * 10.0) & "/" & I (W.Wind_Kt)
+        & (if W.Gust_Kt > W.Wind_Kt then "G" & I (W.Gust_Kt) else "") & " kt";
    end Wind_Shown;
 
-   function Wind_Said return String is
-      W : constant Weather.Conditions := Weather.Current;
+   function Wind_Said (W : Weather.Conditions := Weather.Current) return String is
    begin
       if W.Wind_Kt < 2.0 then
          return "wind calm";
       end if;
       return "wind " & Spell (Three (Real'Rounding (W.Wind_From / 10.0) * 10.0)) & " degrees, "
-        & Spell (I (W.Wind_Kt)) & " knots";
+        & Spell (I (W.Wind_Kt)) & " knots"
+        & (if W.Gust_Kt > W.Wind_Kt then ", gusting " & Spell (I (W.Gust_Kt)) else "");
    end Wind_Said;
 
    function Dist_To (K : Positive) return Real is (Geo.Distance (Cur_Lat, Cur_Lon, Pts (K).Lat, Pts (K).Lon));
@@ -436,6 +472,82 @@ package body Atc_Flight is
       end if;
    end Tune_Next;
 
+   procedure Ask_Dest_Wx is
+   begin
+      if Override_For = Dest.Ident then
+         return;
+      end if;
+      Weather.Request_Report (To_String (Dest.Ident));
+      Dest_Asked := True;
+   end Ask_Dest_Wx;
+
+   procedure Poll_Dest_Wx is
+      Raw   : Unbounded_String;
+      Ready : Boolean;
+   begin
+      if Override_For = Dest.Ident then
+         if not Dest_Wx_Valid then
+            declare
+               C : Weather.Conditions;
+            begin
+               Weather.Parse_Metar (To_String (Override_Raw), C);
+               Dest_Wx := C;
+               Dest_Wx_Valid := True;
+            end;
+         end if;
+         return;
+      end if;
+      if Dest_Asked then
+         Weather.Report (To_String (Dest.Ident), Raw, Ready);
+         if Ready then
+            Dest_Asked := False;
+            if Length (Raw) > 10 then
+               declare
+                  C : Weather.Conditions;
+               begin
+                  Weather.Parse_Metar (To_String (Raw), C);
+                  Dest_Wx := C;
+                  Dest_Wx_Valid := True;
+               end;
+            end if;
+         end if;
+      end if;
+   end Poll_Dest_Wx;
+
+   --  the nearest airport 25 .. 250 km from the destination with an ILS
+   function Alternate return Natural is
+      D0 : constant Airports.Airport := Dest;
+      Best_D : Real := 250_000.0;
+   begin
+      if Alt_For = Dest_I then
+         return Alt_I;
+      end if;
+      Alt_I := 0;
+      Alt_For := Dest_I;
+      for K in Airports.All_Airports.First_Index .. Airports.All_Airports.Last_Index loop
+         declare
+            A : Airports.Airport renames Airports.All_Airports (K);
+         begin
+            if K /= Dest_I and then abs (A.Lat - D0.Lat) < 2.3 and then abs (A.Lon - D0.Lon) < 4.5
+              and then To_String (A.Kind) in "medium_airport" | "large_airport" and then A.First_Rwy /= 0
+            then
+               declare
+                  D  : constant Real := Geo.Distance (D0.Lat, D0.Lon, A.Lat, A.Lon);
+                  St : Nav.Station;
+               begin
+                  if D > 25_000.0 and then D < Best_D
+                    and then Nav.ILS_For (K, To_String (Airports.All_Runways (A.First_Rwy).Le.Ident), St)
+                  then
+                     Best_D := D;
+                     Alt_I := K;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      return Alt_I;
+   end Alternate;
+
    ------------------------------------------------------------------
    --  The approach: the runway into the wind, an initial fix 30 degrees off
    --  the final course on the side the aircraft comes from, the final fix on
@@ -445,7 +557,7 @@ package body Atc_Flight is
       Lat, Lon, Elev, Hdg : Real;
       Chosen : Unbounded_String;
    begin
-      Airports.Runway_Start (Dest_I, Runway, Weather.Current.Wind_From, Lat, Lon, Elev, Hdg, Chosen);
+      Airports.Runway_Start (Dest_I, Runway, Land_Wx.Wind_From, Lat, Lon, Elev, Hdg, Chosen);
       Thr_Lat := Lat;
       Thr_Lon := Lon;
       Thr_Crs := Hdg;
@@ -560,7 +672,7 @@ package body Atc_Flight is
 
    ------------------------------------------------------------------
    procedure Start (Dep_Idx, Dest_Idx : Positive; Rwy_Ident : String;
-                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String) is
+                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String; Wx : Wx_Scenario := Live) is
       pragma Unreferenced (Hdg);
    begin
       Dep_I := Dep_Idx;
@@ -616,8 +728,50 @@ package body Atc_Flight is
       Chosen_Req := Req_None;
       Reply_To := Req_None;
       Msg := Null_Unbounded_String;
+      Decision_Pending := False;
+      Decision_Said := False;
+      Approach_Anyway := False;
+      Diverted := False;
+      Said_Wind := False;
+      Alt_For := 0;
+      Dest_Wx_Valid := False;
+      Override_For := Null_Unbounded_String;
+      if Wx = Fog_At_Destination then
+         Override_For := Dest.Ident;
+         Override_Raw := U (Scenario_Metar (Wx, Dest_Idx));
+      end if;
+      Ask_Dest_Wx;
       Active := True;
    end Start;
+
+   function Scenario_Metar (Kind : Wx_Scenario; Airport_Idx : Positive) return String is
+      A   : constant Airports.Airport := Airports.All_Airports (Airport_Idx);
+      Id  : constant String := To_String (A.Ident);
+      Rh  : constant Real := (if A.First_Rwy /= 0 then Airports.All_Runways (A.First_Rwy).Le.Heading else 0.0);
+      Dir : constant String := Three (Real'Rounding (Wrap360 (Rh + 70.0) / 10.0) * 10.0);
+   begin
+      case Kind is
+         when Live => return "";
+         when Gusty_Crosswind => return Id & " 221150Z " & Dir & "25G38KT 9999 SCT025 BKN040 08/03 Q0998";
+         when Low_Cloud => return Id & " 221150Z 20015G25KT 2500 RA BKN004 OVC008 06/05 Q0995";
+         when Fog_At_Destination => return Id & " 221150Z 00000KT 0150 FG VV001 02/02 Q1021";
+      end case;
+   end Scenario_Metar;
+
+   function Fog_Field (Lat, Lon : out Long_Float; Raw : out Ada.Strings.Unbounded.Unbounded_String) return Boolean is
+      K : constant Natural := (if Active and then Length (Override_For) > 0
+                               then Airports.Find (To_String (Override_For)) else 0);
+   begin
+      Lat := 0.0;
+      Lon := 0.0;
+      Raw := Override_Raw;
+      if K = 0 then
+         return False;
+      end if;
+      Lat := Airports.All_Airports (K).Lat;
+      Lon := Airports.All_Airports (K).Lon;
+      return True;
+   end Fog_Field;
 
    procedure Stop is
    begin
@@ -727,16 +881,71 @@ package body Atc_Flight is
       Phase := Descent;
       Assigned := Int_Ft;
       Call (Place (Dest) & " approach: descend to " & Alt_Shown (Int_Ft) & ", QNH "
-            & I (Weather.Current.QNH_HPa) & ", expect " & (if Has_ILS then "ILS" else "visual")
+            & I (Land_Wx.QNH_HPa) & ", expect " & (if Has_ILS then "ILS" else "visual")
             & " runway " & To_String (Rwy) & ". Heading " & Three (Steer_Heading)
             & (if Pts (Target).Kind = Downwind then " for downwind" else ""),
             CS & ", " & Place (Dest) & " approach, descend to " & Alt_Said (Int_Ft) & ", Q N H "
-            & Spell (I (Weather.Current.QNH_HPa)) & ", expect " & (if Has_ILS then "I L S" else "visual")
+            & Spell (I (Land_Wx.QNH_HPa)) & ", expect " & (if Has_ILS then "I L S" else "visual")
             & " approach runway " & Spell (To_String (Rwy)) & ". Turn heading "
             & Spoken_Heading (Steer_Heading) & ".",
-            "Descend to " & Alt_Said (Int_Ft) & ", Q N H " & Spell (I (Weather.Current.QNH_HPa)) & ", runway "
+            "Descend to " & Alt_Said (Int_Ft) & ", Q N H " & Spell (I (Land_Wx.QNH_HPa)) & ", runway "
             & Spell (To_String (Rwy)) & ", heading " & Spoken_Heading (Steer_Heading));
+      if Dest_Wx_Valid and then not Approach_Anyway and then not Above_Minimums (Dest_Wx, Has_ILS) then
+         Decision_Pending := True;            --  told after the read-back
+         Decision_Said := False;
+         Decision_Wait := 0.0;
+      end if;
    end Start_Descent;
+
+   function Vis_Shown (M : Real) return String is
+     (if M >= 9_999.0 then "10 km+" elsif M >= 5_000.0 then I (M / 1000.0) & " km" else I (M) & " m");
+   function Vis_Said (M : Real) return String is
+     (if M >= 5_000.0 then I (Real'Min (M, 10_000.0) / 1000.0) & " kilometres" else I (M) & " metres");
+   function Ceiling_Shown (Ft : Real) return String is
+     (if Ft >= 99_999.0 then "no ceiling" else "ceiling " & I (Round100 (Ft)) & " ft");
+   function Ceiling_Said (Ft : Real) return String is
+     (if Ft >= 99_999.0 then "no ceiling" else "cloud base " & Alt_Said (Round100 (Ft)));
+
+   --  to the alternate: a new destination, straight there
+   procedure Divert is
+      A : constant Natural := Alternate;
+   begin
+      if A = 0 then
+         return;
+      end if;
+      Dest_I := A;
+      Diverted := True;
+      Decision_Pending := False;
+      Approach_Built := False;
+      Cleared_App := False;
+      Said_Landing := False;
+      Said_Gear := False;
+      Said_Wind := False;
+      Touched := False;
+      Info_Band := -1;
+      Dest_Wx_Valid := False;
+      Ask_Dest_Wx;
+      N_Pts := 0;
+      Add_Point ((Cur_Lat, Cur_Lon, U ("PPOS"), U (""), Fix));
+      Add_Point ((Dest.Lat, Dest.Lon, Dest.Ident, U (Place (Dest)), Arrival));
+      Target := 2;
+      Phase := Enroute;
+      declare
+         D : constant Real := Geo.Distance (Cur_Lat, Cur_Lon, Dest.Lat, Dest.Lon);
+      begin
+         Cruise_Ft := Real'Min (Cruise_For (D, Bearing (Cur_Lat, Cur_Lon, Dest.Lat, Dest.Lon)),
+                                Real'Max (Cur_Alt_Ft, Int_Ft + 2_000.0));
+         Cruise_Ft := Real'Rounding (Cruise_Ft / 1000.0) * 1000.0;
+      end;
+      Assigned := Cruise_Ft;
+      Call ("Divert to " & To_String (Dest.Ident) & " " & Place (Dest) & ", heading " & Three (Steer_Heading)
+            & ", " & Alt_Shown (Cruise_Ft),
+            CS & ", cleared to divert to " & Place (Dest) & ", turn heading " & Spoken_Heading (Steer_Heading)
+            & ", " & (if Cruise_Ft > Cur_Alt_Ft + 300.0 then "climb " elsif Cruise_Ft < Cur_Alt_Ft - 300.0
+                      then "descend " else "maintain ") & Alt_Said (Cruise_Ft) & ".",
+            "Divert to " & Place (Dest) & ", heading " & Spoken_Heading (Steer_Heading) & ", "
+            & Alt_Said (Cruise_Ft));
+   end Divert;
 
    --  the next runway end at the destination after the one in use
    function Other_Runway return String is
@@ -783,7 +992,9 @@ package body Atc_Flight is
          when Req_Higher  => Phase = Enroute and then Said_Departure and then Higher_Level <= Prof.Ceiling_Ft,
          when Req_Lower   => Phase = Enroute and then Said_Departure
                                and then Lower_Level >= (if Prof.Light or else Prof.Heli then 1_500.0 else 4_000.0),
-         when Req_Runway  => Phase = Descent and then Approach_Built and then Other_Runway /= "");
+         when Req_Runway  => Phase = Descent and then Approach_Built and then Other_Runway /= "",
+         when Req_Divert  => Phase in Enroute .. Final and then not Diverted and then Alternate /= 0,
+         when Req_Anyway  => Decision_Pending and then Decision_Said);
 
    function Req_Shown (R : Request) return String is
      (case R is
@@ -792,7 +1003,9 @@ package body Atc_Flight is
          when Req_Direct  => "direct " & To_String (Pts (Integer'Min (Target + 1, N_Pts)).Ident),
          when Req_Higher  => "higher, " & Alt_Shown (Higher_Level),
          when Req_Lower   => "lower, " & Alt_Shown (Lower_Level),
-         when Req_Runway  => "runway " & Other_Runway);
+         when Req_Runway  => "runway " & Other_Runway,
+         when Req_Divert  => "divert to " & To_String (Airports.All_Airports (Alternate).Ident),
+         when Req_Anyway  => "approach anyway");
 
    function Req_Said (R : Request) return String is
      (case R is
@@ -801,7 +1014,9 @@ package body Atc_Flight is
          when Req_Direct  => "direct " & To_String (Pts (Integer'Min (Target + 1, N_Pts)).Name),
          when Req_Higher  => Alt_Said (Higher_Level),
          when Req_Lower   => Alt_Said (Lower_Level),
-         when Req_Runway  => "runway " & Spell (Other_Runway));
+         when Req_Runway  => "runway " & Spell (Other_Runway),
+         when Req_Divert  => "diversion to " & Place (Airports.All_Airports (Alternate)),
+         when Req_Anyway  => "approach to have a look");
 
    --  the controller you are talking to now
    function Facility return String is
@@ -848,6 +1063,15 @@ package body Atc_Flight is
                      CS & ", " & (if R = Req_Higher then "c" else "d") & Up & " " & Alt_Said (L) & ".",
                      (if R = Req_Higher then "C" else "D") & Up & " " & Alt_Said (L));
             end;
+         when Req_Divert =>
+            Divert;
+         when Req_Anyway =>
+            Decision_Pending := False;
+            Approach_Anyway := True;
+            Call ("Approach approved. Missed approach: climb " & Alt_Shown (Int_Ft) & ", runway heading",
+                  CS & ", roger, continue the approach. In case of missed approach, climb " & Alt_Said (Int_Ft)
+                  & ", runway heading.",
+                  "Continue the approach, missed approach " & Alt_Said (Int_Ft));
          when Req_Runway =>
             Start_Descent (Other_Runway);
          when Req_None =>
@@ -951,6 +1175,27 @@ package body Atc_Flight is
       if Chosen_Req /= Req_None and then not Possible (Chosen_Req) then
          Chosen_Req := Req_None;
       end if;
+      --  the destination below minimums: tell, wait for a decision, else divert
+      if Decision_Pending then
+         if not Decision_Said and then Length (Pending_RB) = 0 and then Since_Call > 6.0 and then not Voice.Busy then
+            Decision_Said := True;
+            Decision_Wait := 0.0;
+            Call (Place (Dest) & " below minimums: " & Vis_Shown (Dest_Wx.Visibility_M) & ", "
+                  & Ceiling_Shown (Ceiling_Ft (Dest_Wx))
+                  & ". Say intentions (Tab: divert to "
+                  & (if Alternate /= 0 then To_String (Airports.All_Airports (Alternate).Ident) else "?")
+                  & " or approach anyway)",
+                  CS & ", " & Place (Dest) & " weather is below minimums, visibility " & Vis_Said (Dest_Wx.Visibility_M)
+                  & ", " & Ceiling_Said (Ceiling_Ft (Dest_Wx)) & ". Say intentions.");
+            return;
+         elsif Decision_Said and then Reply_To = Req_None and then not Voice.Busy then
+            Decision_Wait := Decision_Wait + Dt;
+            if Decision_Wait > 45.0 then
+               Divert;
+               return;
+            end if;
+         end if;
+      end if;
       case Phase is
          when Ground =>
             if not Said_Clearance and then Clock > 3.0 then
@@ -1043,8 +1288,9 @@ package body Atc_Flight is
             then
                Said_Landing := True;
                Phase := Final;
-               Call (Place (Dest) & " tower: runway " & To_String (Rwy) & ", " & Wind_Shown & ", cleared to land",
-                     CS & ", " & Place (Dest) & " tower, runway " & Spell (To_String (Rwy)) & ", " & Wind_Said
+               Call (Place (Dest) & " tower: runway " & To_String (Rwy) & ", " & Wind_Shown (Land_Wx)
+                     & ", cleared to land",
+                     CS & ", " & Place (Dest) & " tower, runway " & Spell (To_String (Rwy)) & ", " & Wind_Said (Land_Wx)
                      & ", cleared to land.",
             "Cleared to land runway " & Spell (To_String (Rwy)));
                return;
@@ -1054,6 +1300,13 @@ package body Atc_Flight is
             null;
 
          when Final =>
+            if not Said_Wind and then Thr_Dist < 5_000.0 and then Since_Call > 6.0
+              and then (Land_Wx.Gust_Kt > Land_Wx.Wind_Kt or else Land_Wx.Wind_Kt >= 12.0)
+            then
+               Said_Wind := True;
+               Call ("Wind check: " & Wind_Shown (Land_Wx), CS & ", wind check, " & Wind_Said (Land_Wx) & ".");
+               return;
+            end if;
             if not Said_Gear and then Thr_Dist < 7_000.0 and then P.AGL < 450.0 and then P.Gear_Pos < 0.5 then
                Said_Gear := True;
                Call ("Check gear down", CS & ", check gear down.",
@@ -1181,6 +1434,12 @@ package body Atc_Flight is
          Said_Clearance := True;
          Said_Takeoff := True;
       end if;
+      Poll_Dest_Wx;
+      if Phase = Enroute and then not Dest_Asked and then Approach_Built = False
+        and then Remaining < Descent_Dist (P) + 40_000.0 and then Remaining > Descent_Dist (P) + 30_000.0
+      then
+         Ask_Dest_Wx;                        --  a fresh report for the descent
+      end if;
       Landing (P, Was_Ground);
       if Phase /= Landed then
          Check_Points (P);
@@ -1261,6 +1520,27 @@ package body Atc_Flight is
                     & " kt      now " & I (Round100 (Cur_Alt_Ft)) & " ft, " & I (Cur_Kt) & " kt";
             end case;
          when 4 =>
+            if Phase in Landed | Crashed then
+               return "";
+            elsif Dest_Wx_Valid and then Phase in Enroute .. Final then
+               declare
+                  W   : constant Weather.Conditions := Land_Wx;
+                  Ang : constant Real := (W.Wind_From - Thr_Crs) * Deg;
+                  X   : constant Real := W.Wind_Kt * Sin (Ang);
+                  H   : constant Real := W.Wind_Kt * Cos (Ang);
+               begin
+                  return Place (Dest) & ": " & Wind_Shown (W) & ", vis " & Vis_Shown (W.Visibility_M) & ", "
+                    & Ceiling_Shown (Ceiling_Ft (W))
+                    & (if not Above_Minimums (W, Has_ILS or else not Approach_Built) then "  BELOW MINIMUMS" else "")
+                    & (if Approach_Built and then W.Wind_Kt >= 2.0 then
+                         "   runway " & To_String (Rwy) & ": crosswind " & I (abs X) & " kt from the "
+                         & (if X > 0.0 then "right" else "left")
+                         & (if H < -1.0 then ", TAILWIND " & I (-H) & " kt" else "")
+                       else "");
+               end;
+            end if;
+            return " ";
+         when 5 =>
             if Phase in Landed | Crashed then
                return "";
             elsif Length (Pending_RB) > 0 then

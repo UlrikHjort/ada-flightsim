@@ -201,6 +201,15 @@ takes any two airports (ICAO codes) and any aircraft.
   it and the controller asks you to read back. Tab picks a request (descent,
   direct to the point after the next, a higher or lower level, another
   runway) and Enter sends it; the controller answers a few seconds later.
+* **The weather at the destination.** Its own METAR is fetched at the start
+  and again before the descent: the runway into its wind, its QNH, and a line
+  in the box with wind, visibility, ceiling and the crosswind on the runway.
+  Below minimums (ILS: 200 ft and 550 m; a visual approach: 1000 ft and 5 km)
+  the controller tells you and asks for your intentions: Tab gives "divert"
+  (to the nearest airport with an ILS) or "approach anyway"; with no answer
+  it diverts you. In gusty or strong wind you get a wind check on short final.
+  Plan a flight also offers made-up weather: a gusty crosswind at the
+  destination, low cloud and rain, or fog at the destination.
 * **Other aircraft on the frequency.** The real aircraft around you (live
   air traffic, see below) share the radio: now and then, when it is quiet,
   the controller clears one of them to climb, descend, fly direct to a VOR or

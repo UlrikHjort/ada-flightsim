@@ -483,6 +483,135 @@ package body Weather is
       end loop;
    end Updater;
 
+   ------------------------------------------------------------------
+   --  Single stations on request (a flight's destination)
+   ------------------------------------------------------------------
+   type Station_Report is record
+      Ident : Unbounded_String;
+      Raw   : Unbounded_String;
+      Ready : Boolean := False;
+   end record;
+   type Report_Array is array (1 .. 8) of Station_Report;
+
+   protected Reports is
+      procedure Want (Ident : String);
+      procedure Take (Ident : out Unbounded_String; Got : out Boolean);
+      procedure Put (Ident, Raw : String);
+      procedure Look (Ident : String; Raw : out Unbounded_String; Ready : out Boolean);
+   private
+      R    : Report_Array;
+      Next : Positive := 1;           --  the slot to reuse next
+   end Reports;
+
+   protected body Reports is
+      procedure Want (Ident : String) is
+      begin
+         for X of R loop
+            if To_String (X.Ident) = Ident then
+               X.Ready := False;       --  fetch again
+               return;
+            end if;
+         end loop;
+         R (Next) := (To_Unbounded_String (Ident), Null_Unbounded_String, False);
+         Next := (if Next = R'Last then R'First else Next + 1);
+      end Want;
+
+      procedure Take (Ident : out Unbounded_String; Got : out Boolean) is
+      begin
+         for X of R loop
+            if Length (X.Ident) > 0 and then not X.Ready then
+               Ident := X.Ident;
+               Got := True;
+               return;
+            end if;
+         end loop;
+         Got := False;
+      end Take;
+
+      procedure Put (Ident, Raw : String) is
+      begin
+         for X of R loop
+            if To_String (X.Ident) = Ident then
+               X.Raw := To_Unbounded_String (Raw);
+               X.Ready := True;
+            end if;
+         end loop;
+      end Put;
+
+      procedure Look (Ident : String; Raw : out Unbounded_String; Ready : out Boolean) is
+      begin
+         for X of R loop
+            if To_String (X.Ident) = Ident then
+               Raw := X.Raw;
+               Ready := X.Ready;
+               return;
+            end if;
+         end loop;
+         Raw := Null_Unbounded_String;
+         Ready := False;
+      end Look;
+   end Reports;
+
+   task Report_Fetcher is
+      entry Wake;
+   end Report_Fetcher;
+
+   --  woken by Request_Report; fetches what is wanted, then waits again
+   task body Report_Fetcher is
+      Id  : Unbounded_String;
+      Got : Boolean;
+   begin
+      loop
+         select
+            accept Wake;
+         or
+            terminate;
+         end select;
+         loop
+            Reports.Take (Id, Got);
+            exit when not Got or else State.Stopped;
+            declare
+               Ident : constant String := To_String (Id);
+               Raw   : Unbounded_String;
+            begin
+               if State.Fixed /= "" then
+                  Raw := To_Unbounded_String (State.Fixed);
+               else
+                  declare
+                     Text : constant String :=
+                       Net.Fetch_String ("https://aviationweather.gov/api/data/metar?ids=" & Ident & "&format=raw");
+                     E : Natural := Index (Text, "" & ASCII.LF);
+                  begin
+                     if E = 0 then
+                        E := Text'Last + 1;
+                     end if;
+                     Raw := To_Unbounded_String (Trim (Text (Text'First .. E - 1), Ada.Strings.Both));
+                  end;
+               end if;
+               Reports.Put (Ident, To_String (Raw));
+            exception
+               when others =>
+                  Reports.Put (Ident, "");
+            end;
+         end loop;
+      end loop;
+   end Report_Fetcher;
+
+   procedure Request_Report (Ident : String) is
+   begin
+      Reports.Want (To_Upper (Trim (Ident, Ada.Strings.Both)));
+      select
+         Report_Fetcher.Wake;
+      or
+         delay 0.01;              --  busy fetching: it takes this one next
+      end select;
+   end Request_Report;
+
+   procedure Report (Ident : String; Raw : out Unbounded_String; Ready : out Boolean) is
+   begin
+      Reports.Look (To_Upper (Trim (Ident, Ada.Strings.Both)), Raw, Ready);
+   end Report;
+
    Started : Boolean := False;
 
    procedure Start is

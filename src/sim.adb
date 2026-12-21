@@ -380,6 +380,8 @@ package body Sim is
    function Aircraft_Id return String is (To_String (Cfg.Aircraft_Id));
    function Data_Dir return String is (To_String (Cfg.Data_Dir));
 
+   procedure Restore_Weather;    --  a flight's own weather off again (below)
+
    function Relocate (Airport, Runway : String; Air_Ft : Real) return String is
       Idx : constant Natural := Airports.Find (Airport);
    begin
@@ -394,6 +396,7 @@ package body Sim is
       Cfg.Use_Pos := False;
       Formation.Stop;
       Atc_Flight.Stop;
+      Restore_Weather;
       Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
       Weather.Refresh_Now;
       Choose_Start (Idx, Runway);
@@ -683,6 +686,7 @@ package body Sim is
    begin
       Formation.Stop;
       Atc_Flight.Stop;
+      Restore_Weather;
       Pending_Julgran := True;
       Pending_Watch := Watch;
       Walking := False;
@@ -723,6 +727,51 @@ package body Sim is
    ------------------------------------------------------------------
    Pending_Flight : Boolean := False;
    Flight_Dep, Flight_Dest : Natural := 0;
+   Flight_Wx : Atc_Flight.Wx_Scenario := Atc_Flight.Live;
+   --  a flight's own weather replaces the fixed METAR (if any) until it ends
+   Wx_Replaced : Boolean := False;
+   Saved_Metar : Unbounded_String;
+   Fog_Shown   : Boolean := False;
+
+   procedure Set_Flight_Metar (Raw : String) is
+   begin
+      if not Wx_Replaced then
+         Saved_Metar := To_Unbounded_String (Weather.Fixed_Metar);
+         Wx_Replaced := True;
+      end if;
+      Weather.Set_Fixed_Metar (Raw);
+      Weather.Refresh_Now;
+   end Set_Flight_Metar;
+
+   procedure Restore_Weather is
+   begin
+      if Wx_Replaced then
+         Wx_Replaced := False;
+         Fog_Shown := False;
+         Weather.Set_Fixed_Metar (To_String (Saved_Metar));
+         Weather.Refresh_Now;
+      end if;
+   end Restore_Weather;
+
+   --  fog at the destination: shown within 40 km of it
+   procedure Show_Fog is
+      Lat, Lon : Real;
+      Raw : Unbounded_String;
+   begin
+      if Atc_Flight.Fog_Field (Lat, Lon, Raw) then
+         declare
+            D : constant Real := Geo.Distance (Plane.Lat, Plane.Lon, Lat, Lon);
+         begin
+            if D < 40_000.0 and then not Fog_Shown then
+               Fog_Shown := True;
+               Set_Flight_Metar (To_String (Raw));
+            elsif D > 45_000.0 and then Fog_Shown then
+               Fog_Shown := False;
+               Restore_Weather;
+            end if;
+         end;
+      end if;
+   end Show_Fog;
 
    procedure Begin_Flight is
    begin
@@ -731,14 +780,14 @@ package body Sim is
       end if;
       Place_At_Start;
       Atc_Flight.Start (Flight_Dep, Flight_Dest, To_String (Start_Rwy), Start_Lat, Start_Lon, Start_Hdg,
-                        To_String (Cfg.Aircraft_Id));
+                        To_String (Cfg.Aircraft_Id), Flight_Wx);
       Atc_Traffic.Reset;
       Nav.NAV1 := (others => <>);
       Flash ("Flight to " & To_String (Airports.All_Airports (Flight_Dest).Name)
              & ": listen to the controller (F4 repeats)");
    end Begin_Flight;
 
-   function Start_Flight (From, To, Aircraft_Id : String) return String is
+   function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0) return String is
       Dep  : constant Natural := Airports.Find (From);
       Dest : constant Natural := Airports.Find (To);
    begin
@@ -763,6 +812,11 @@ package body Sim is
       Formation.Stop;
       Pending_Julgran := False;
       Atc_Flight.Stop;
+      Restore_Weather;
+      Flight_Wx := Atc_Flight.Wx_Scenario'Val (Natural'Min (Wx, Atc_Flight.Wx_Scenario'Pos (Atc_Flight.Wx_Scenario'Last)));
+      if Flight_Wx in Atc_Flight.Gusty_Crosswind | Atc_Flight.Low_Cloud then
+         Set_Flight_Metar (Atc_Flight.Scenario_Metar (Flight_Wx, Dest));
+      end if;
       Walking := False;
       Plane_Hidden := False;
       Flight_Dep := Dep;
@@ -790,6 +844,7 @@ package body Sim is
       elsif Atc_Flight.Active or else Pending_Flight then
          Atc_Flight.Stop;
          Pending_Flight := False;
+         Restore_Weather;
          Flash ("Flight ended");
       end if;
    end End_Mission;
@@ -1046,6 +1101,7 @@ package body Sim is
       then
          Atc_Flight.Update (Dt * Sim_Rate, Plane);
          Atc_Traffic.Update (Dt * Sim_Rate, Plane);
+         Show_Fog;
       end if;
       declare
          M : constant String := Atc_Flight.Take_Message;
