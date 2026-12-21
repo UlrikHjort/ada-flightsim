@@ -94,6 +94,30 @@ package body Nav is
      (To_String (A.Kind) in "medium_airport" | "large_airport"
       and then R.Paved and then R.Lighted and then R.Length_M >= 1_400.0);
 
+   function ILS_For (Airport_Idx : Positive; Rwy_Ident : String; St : out Station) return Boolean is
+      A : constant Airports.Airport := Airports.All_Airports (Airport_Idx);
+   begin
+      if A.First_Rwy /= 0 then
+         for K in A.First_Rwy .. A.Last_Rwy loop
+            declare
+               R : constant Airports.Runway := Airports.All_Runways (K);
+            begin
+               if Has_ILS (A, R) then
+                  if To_String (R.Le.Ident) = Rwy_Ident then
+                     St := Make_ILS (A, R, True);
+                     return True;
+                  elsif To_String (R.He.Ident) = Rwy_Ident then
+                     St := Make_ILS (A, R, False);
+                     return True;
+                  end if;
+               end if;
+            end;
+         end loop;
+      end if;
+      St := (others => <>);
+      return False;
+   end ILS_For;
+
    type Dist_Station is record
       D  : Real;
       St : Station;
@@ -156,6 +180,18 @@ package body Nav is
       end;
       return Result;
    end Nearby;
+
+   function VOR_Near (Ident : String; Lat, Lon : Real; St : out Station) return Boolean is
+   begin
+      for X of Nearby (Lat, Lon, VOR, 30.0, 40) loop
+         if To_String (X.Ident) = Ident then
+            St := X;
+            return True;
+         end if;
+      end loop;
+      St := (others => <>);
+      return False;
+   end VOR_Near;
 
    procedure Tune (St : Station) is
    begin

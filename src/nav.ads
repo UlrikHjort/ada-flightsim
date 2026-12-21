@@ -64,6 +64,12 @@ package Nav is
    function Tune_ILS_Ahead (S : Aircraft.State) return Boolean;
    procedure Tune (St : Station);      --  NAV1 (VOR/ILS) or ADF (NDB)
 
+   --  the ILS of an airport's runway end ("22R"), if it has one
+   function ILS_For (Airport_Idx : Positive; Rwy_Ident : String; St : out Station) return Boolean;
+
+   --  a VOR by its ident, the one nearest to a point (within 30 nm)
+   function VOR_Near (Ident : String; Lat, Lon : Real; St : out Station) return Boolean;
+
    type Indication is record
       Valid     : Boolean := False;    --  station received
       Needle    : Real := 0.0;         --  -1 .. 1, positive = fly right

@@ -131,6 +131,14 @@ package body Autopilot is
       end if;
    end Bump_Heading;
 
+   procedure Set_Target_Altitude (Ft, Current_Ft : Long_Float) is
+   begin
+      Alt_Sel := Ft;
+      if Engaged and then Vertical = Vert_Speed and then (Ft - Current_Ft) * VS_Sel < 0.0 then
+         Vertical := Alt_Hold;           --  then at once V/S towards the new altitude
+      end if;
+   end Set_Target_Altitude;
+
    procedure Bump_Altitude (D : Real) is
    begin
       Last_Touch := Render_Ctx.Frame.Time_S;

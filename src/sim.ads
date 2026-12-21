@@ -97,6 +97,10 @@ package Sim is
    --  Julgransflygning (Christmas tree formation): lead it from the runway at
    --  Ronneby, or watch it from Scaniabadet in Malmö.  Moves there, loads, starts.
    procedure Start_Julgran (Watch : Boolean);
+
+   --  A flight with ATC from one airport (ICAO) to another in an aircraft
+   --  ("b737"); "" on success, else an error message.  Moves there, loads, starts.
+   function Start_Flight (From, To, Aircraft_Id : String) return String;
    procedure End_Mission;
    function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)

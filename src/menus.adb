@@ -66,6 +66,8 @@ with Sim;
 with Sky;
 with Weather;
 with Airports;
+with Atc_Flight;
+with Geo;
 with Joystick;
 with Sound;
 with Voice;
@@ -1005,6 +1007,113 @@ package body Menus is
    begin
       Sim.Start_Julgran (Watch => True);
    end M_Julgran_Watch;
+   function Aircraft_Name (Path : String) return String;
+
+   --  a ready-made flight with ATC: the item's name is its index in Atc_Flight.Presets
+   procedure M_Flight (I : access Gtk_Menu_Item_Record'Class) is
+      F   : constant Atc_Flight.Preset := Atc_Flight.Presets (Positive'Value (I.Get_Name));
+      Err : constant String := Sim.Start_Flight (F.From, F.To, F.Aircraft_Id.all);
+   begin
+      if Err /= "" then
+         Message (Err);
+      end if;
+   end M_Flight;
+
+   --  plan a flight: from, to and the aircraft
+   Fl_From, Fl_To : Gtk_Entry;
+   Fl_Info        : Gtk_Label;
+   Fl_Air         : Gtk_Combo_Box_Text;
+   Fl_Ids         : array (1 .. 32) of Ada.Strings.Unbounded.Unbounded_String;
+
+   procedure Fl_Update (E : access Gtk_Entry_Record'Class) is
+      pragma Unreferenced (E);
+      function Name (Id : String) return String is
+         K : constant Natural := Airports.Find (Ada.Characters.Handling.To_Upper (Trim (Id, Ada.Strings.Both)));
+      begin
+         return (if K = 0 then "(unknown)" else To_String (Airports.All_Airports (K).Name));
+      end Name;
+      A : constant Natural := Airports.Find (Ada.Characters.Handling.To_Upper (Trim (Fl_From.Get_Text, Ada.Strings.Both)));
+      B : constant Natural := Airports.Find (Ada.Characters.Handling.To_Upper (Trim (Fl_To.Get_Text, Ada.Strings.Both)));
+   begin
+      Fl_Info.Set_Text
+        (Name (Fl_From.Get_Text) & "  to  " & Name (Fl_To.Get_Text)
+         & (if A /= 0 and then B /= 0 then
+              "  (" & Img (Integer (Geo.Distance (Airports.All_Airports (A).Lat, Airports.All_Airports (A).Lon,
+                                                Airports.All_Airports (B).Lat, Airports.All_Airports (B).Lon)
+                                   / 1000.0)) & " km)"
+            else ""));
+   end Fl_Update;
+
+   procedure M_Plan_Flight (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+      use Ada.Directories;
+      D : constant Gtk_Dialog := New_Dialog ("Plan a flight with ATC");
+      G : Gtk_Grid;
+      W : Gtk_Widget;
+      R : Gtk_Response_Type;
+      N : Natural := 0;
+      Search : Search_Type;
+      Ent    : Directory_Entry_Type;
+      pragma Unreferenced (W);
+   begin
+      Gtk_New (G);
+      G.Set_Row_Spacing (6);
+      G.Set_Column_Spacing (8);
+      D.Get_Content_Area.Pack_Start (G, True, True, 0);
+      G.Attach (Label ("From (ICAO)"), 0, 0);
+      Gtk_New (Fl_From);
+      Fl_From.Set_Width_Chars (8);
+      Fl_From.Set_Text (Head (To_String (Sim.Start_Info), Index (To_String (Sim.Start_Info) & " ", " ") - 1));
+      Fl_From.On_Activate (Fl_Update'Access);
+      G.Attach (Fl_From, 1, 0);
+      G.Attach (Label ("To (ICAO)"), 2, 0);
+      Gtk_New (Fl_To);
+      Fl_To.Set_Width_Chars (8);
+      Fl_To.On_Activate (Fl_Update'Access);
+      G.Attach (Fl_To, 3, 0);
+      Gtk_New (Fl_Info);
+      Fl_Info.Set_Halign (Align_Start);
+      G.Attach (Fl_Info, 0, 1, 4, 1);
+      G.Attach (Label ("Aircraft"), 0, 2);
+      Gtk_New (Fl_Air);
+      if Exists (Sim.Data_Dir & "/aircraft") then
+         Start_Search (Search, Sim.Data_Dir & "/aircraft", "*.acf");
+         while More_Entries (Search) and then N < Fl_Ids'Last loop
+            Get_Next_Entry (Search, Ent);
+            N := N + 1;
+            Fl_Ids (N) := To_Unbounded_String (Base_Name (Simple_Name (Ent)));
+            Fl_Air.Append_Text (Aircraft_Name (Full_Name (Ent)));
+            if To_String (Fl_Ids (N)) = Sim.Aircraft_Id then
+               Fl_Air.Set_Active (Gint (N - 1));
+            end if;
+         end loop;
+         End_Search (Search);
+      end if;
+      G.Attach (Fl_Air, 1, 2, 3, 1);
+      G.Attach (Label ("<small>The controller gives the clearance, the climb, the route over VORs, the descent"
+                       & ASCII.LF & "and radar vectors to the ILS (Enter in a field shows the airport); F4 repeats a call. With the autopilot on (A, Y),"
+                       & ASCII.LF & "D lets it fly the route, the altitudes and the speeds.</small>", True),
+                0, 3, 4, 1);
+      Fl_Update (Fl_From);
+      W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
+      W := D.Add_Button ("Fly", Gtk_Response_OK);
+      D.Set_Default_Response (Gtk_Response_OK);
+      R := Run_Paused (D);
+      if R = Gtk_Response_OK and then Fl_Air.Get_Active >= 0 then
+         declare
+            Err : constant String := Sim.Start_Flight
+              (Ada.Characters.Handling.To_Upper (Trim (Fl_From.Get_Text, Ada.Strings.Both)),
+               Ada.Characters.Handling.To_Upper (Trim (Fl_To.Get_Text, Ada.Strings.Both)),
+               To_String (Fl_Ids (Integer (Fl_Air.Get_Active) + 1)));
+         begin
+            if Err /= "" then
+               Message (Err);
+            end if;
+         end;
+      end if;
+      D.Destroy;
+   end M_Plan_Flight;
+
    procedure M_End_Mission (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1319,6 +1428,18 @@ package body Menus is
       M := Add_Menu ("_Missions");
       Item (M, "_Julgransflygning: fly in the Christmas tree formation", M_Julgran_Fly'Access);
       Item (M, "Julgransflygning: _watch from Scaniabadet, Malmö", M_Julgran_Watch'Access);
+      Separator (M);
+      for K in Atc_Flight.Presets'Range loop
+         declare
+            It : Gtk_Menu_Item;
+         begin
+            Gtk_New_With_Label (It, "Fly with ATC: " & Atc_Flight.Presets (K).Title.all);
+            It.Set_Name (Integer'Image (K));
+            It.On_Activate (M_Flight'Access);
+            M.Append (It);
+         end;
+      end loop;
+      Item (M, "_Plan a flight with ATC...", M_Plan_Flight'Access);
       Separator (M);
       Item (M, "_End mission", M_End_Mission'Access);
 

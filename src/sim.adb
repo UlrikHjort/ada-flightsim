@@ -52,6 +52,7 @@ with Sound;
 with Capture;
 with Traffic;
 with Formation;
+with Atc_Flight;
 with Voice;
 with Autopilot;
 with Movers;
@@ -66,6 +67,7 @@ package body Sim is
    Width, Height : Integer := 1;
 
    Start_Lat, Start_Lon, Start_Elev, Start_Hdg : Real := 0.0;
+   Start_Rwy : Unbounded_String;         --  the runway of the start
 
    --  held keys
    K_Up, K_Down, K_Left, K_Right, K_Rud_L, K_Rud_R : Boolean := False;
@@ -185,6 +187,7 @@ package body Sim is
       Chosen : Unbounded_String;
    begin
       Airports.Runway_Start (Idx, Runway, Wx.Wind_From, Start_Lat, Start_Lon, Start_Elev, Start_Hdg, Chosen);
+      Start_Rwy := Chosen;
       Start_Info := To_Unbounded_String
         (To_String (A.Ident) & " " & To_String (A.Name)
          & (if Length (Chosen) > 0 then "  runway " & To_String (Chosen) else ""));
@@ -265,6 +268,7 @@ package body Sim is
    end Init;
 
    procedure Begin_Julgran (Watch : Boolean);
+   procedure Begin_Flight;
    Form_Dist : Real := 420.0;
    Auto_Log  : Real := 0.0;
    Auto_Done : Boolean := False;
@@ -283,6 +287,8 @@ package body Sim is
       Place_At_Start;
       if Formation.Active then
          Begin_Julgran (Formation.Watching);      --  R in the mission: start the round again
+      elsif Atc_Flight.Active then
+         Begin_Flight;                            --  R in a flight: from the start again
       end if;
    end Reset_Aircraft;
 
@@ -386,6 +392,7 @@ package body Sim is
       Cfg.Air_Ft := Air_Ft;
       Cfg.Use_Pos := False;
       Formation.Stop;
+      Atc_Flight.Stop;
       Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
       Weather.Refresh_Now;
       Choose_Start (Idx, Runway);
@@ -674,6 +681,7 @@ package body Sim is
    procedure Start_Julgran (Watch : Boolean) is
    begin
       Formation.Stop;
+      Atc_Flight.Stop;
       Pending_Julgran := True;
       Pending_Watch := Watch;
       Walking := False;
@@ -709,12 +717,78 @@ package body Sim is
       Load_Time := 0.0;
    end Start_Julgran;
 
+   ------------------------------------------------------------------
+   --  Flights with ATC
+   ------------------------------------------------------------------
+   Pending_Flight : Boolean := False;
+   Flight_Dep, Flight_Dest : Natural := 0;
+
+   procedure Begin_Flight is
+   begin
+      if Flight_Dep = 0 or else Flight_Dest = 0 then
+         return;
+      end if;
+      Place_At_Start;
+      Atc_Flight.Start (Flight_Dep, Flight_Dest, To_String (Start_Rwy), Start_Lat, Start_Lon, Start_Hdg,
+                        To_String (Cfg.Aircraft_Id));
+      Nav.NAV1 := (others => <>);
+      Flash ("Flight to " & To_String (Airports.All_Airports (Flight_Dest).Name)
+             & ": listen to the controller (F4 repeats)");
+   end Begin_Flight;
+
+   function Start_Flight (From, To, Aircraft_Id : String) return String is
+      Dep  : constant Natural := Airports.Find (From);
+      Dest : constant Natural := Airports.Find (To);
+   begin
+      if Dep = 0 then
+         return "Unknown airport: " & From;
+      elsif Dest = 0 then
+         return "Unknown airport: " & To;
+      elsif Dep = Dest then
+         return "Departure and destination are the same";
+      elsif Airports.All_Airports (Dep).First_Rwy = 0 then
+         return From & " has no runway data";
+      elsif Airports.All_Airports (Dest).First_Rwy = 0 then
+         return To & " has no runway data";
+      end if;
+      declare
+         Err : constant String := Set_Aircraft (Aircraft_Id);
+      begin
+         if Err /= "" then
+            return Err;
+         end if;
+      end;
+      Formation.Stop;
+      Pending_Julgran := False;
+      Atc_Flight.Stop;
+      Walking := False;
+      Plane_Hidden := False;
+      Flight_Dep := Dep;
+      Flight_Dest := Dest;
+      Cfg.Airport := To_Unbounded_String (From);
+      Cfg.Runway := Null_Unbounded_String;
+      Cfg.Air_Ft := 0.0;
+      Cfg.Use_Pos := False;
+      Weather.Set_Position (Airports.All_Airports (Dep).Lat, Airports.All_Airports (Dep).Lon);
+      Weather.Refresh_Now;
+      Choose_Start (Dep, "");
+      Place_At_Start;
+      Pending_Flight := True;
+      Loading := True;
+      Load_Time := 0.0;
+      return "";
+   end Start_Flight;
+
    procedure End_Mission is
    begin
       if Formation.Active then
          Formation.Stop;
          Pending_Julgran := False;
          Flash ("Mission ended");
+      elsif Atc_Flight.Active or else Pending_Flight then
+         Atc_Flight.Stop;
+         Pending_Flight := False;
+         Flash ("Flight ended");
       end if;
    end End_Mission;
 
@@ -824,13 +898,40 @@ package body Sim is
          declare
             use type Autopilot.Lateral_Mode;
          begin
-            if Autopilot.Lateral = Autopilot.Route then
+            if Autopilot.Lateral = Autopilot.Route and then Atc_Flight.Active then
+               if Atc_Flight.Route_Active then
+                  Autopilot.Route_Hdg := Atc_Flight.Steer_Heading;
+               else
+                  Autopilot.Lateral := Autopilot.Heading;
+                  Autopilot.Hdg_Bug := Real'Rounding (Plane.Heading) - 360.0 * Real'Floor (Real'Rounding (Plane.Heading) / 360.0);
+                  Flash (if Autopilot.Loc_Armed then "Route flown: the autopilot captures the ILS"
+                         else "Route flown: the autopilot holds the heading");
+               end if;
+            elsif Autopilot.Lateral = Autopilot.Route then
                if Formation.Route_Active then
                   Autopilot.Route_Hdg := Formation.Steer_Heading;
                else
                   Autopilot.Lateral := Autopilot.Heading;
                   Autopilot.Hdg_Bug := Real'Rounding (Plane.Heading) - 360.0 * Real'Floor (Real'Rounding (Plane.Heading) / 360.0);
                   Flash ("Route flown: Ronneby ahead, the autopilot holds the heading. Land it (T: ILS, D: follow it)");
+               end if;
+            end if;
+         end;
+         --  a flight with ATC, the autopilot on the route (or the ILS after it):
+         --  it flies the altitude and the speed the controller gives too
+         declare
+            use type Autopilot.Lateral_Mode;
+            use type Autopilot.Vertical_Mode;
+         begin
+            if Atc_Flight.Active and then Autopilot.Engaged
+              and then (Autopilot.Lateral = Autopilot.Route
+                        or else (Autopilot.Lateral = Autopilot.Loc and then Nav."=" (Nav.NAV1.Kind, Nav.ILS)))
+            then
+               if Autopilot.Vertical /= Autopilot.Glide_Slope then
+                  Autopilot.Set_Target_Altitude (Atc_Flight.Assigned_Ft, Plane.Alt / 0.3048);
+               end if;
+               if Autopilot.AT_Engaged then
+                  Autopilot.Spd_Sel := Real'Rounding (Atc_Flight.Target_Kt (Plane));
                end if;
             end if;
          end;
@@ -873,6 +974,17 @@ package body Sim is
             if Pending_Julgran then
                Pending_Julgran := False;
                Begin_Julgran (Pending_Watch);
+            end if;
+            if Length (Cfg.Mission) = 9 and then Element (Cfg.Mission, 5) = '-' then
+               --  --mission EKCH-ESDF: a flight with ATC, once at the first start
+               Flight_Dep := Airports.Find (Slice (Cfg.Mission, 1, 4));
+               Flight_Dest := Airports.Find (Slice (Cfg.Mission, 6, 9));
+               Cfg.Mission := Null_Unbounded_String;
+               Pending_Flight := Flight_Dep /= 0 and then Flight_Dest /= 0;
+            end if;
+            if Pending_Flight then
+               Pending_Flight := False;
+               Begin_Flight;
             end if;
             if Cfg.Start_AP and then Cfg.Air_Ft > 0.0 then
                Aircraft.Step (Plane, Ctl, Wx, 0.001);
@@ -923,6 +1035,17 @@ package body Sim is
       end if;
       declare
          M : constant String := Formation.Take_Message;
+      begin
+         if M /= "" then
+            Flash (M);
+         end if;
+      end;
+      if Atc_Flight.Active and then not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking
+      then
+         Atc_Flight.Update (Dt * Sim_Rate, Plane);
+      end if;
+      declare
+         M : constant String := Atc_Flight.Take_Message;
       begin
          if M /= "" then
             Flash (M);
@@ -1300,7 +1423,15 @@ package body Sim is
    procedure AP_Approach is
       use type Autopilot.Lateral_Mode;
    begin
-      if Formation.Route_Active and then Autopilot.Lateral /= Autopilot.Route then
+      if Atc_Flight.Route_Active and then Autopilot.Lateral /= Autopilot.Route then
+         if not Autopilot.Engaged then
+            Flash ("Engage the autopilot first (A)");
+         else
+            Autopilot.Route_Hdg := Atc_Flight.Steer_Heading;
+            Autopilot.Lateral := Autopilot.Route;
+            Flash ("Autopilot follows the route, the altitudes and (Y) the speeds of ATC; F5/F6 back to heading");
+         end if;
+      elsif Formation.Route_Active and then Autopilot.Lateral /= Autopilot.Route then
          --  a mission: D lets the autopilot fly the route (D again: the ILS or VOR approach)
          if not Autopilot.Engaged then
             Flash ("Engage the autopilot first (A)");

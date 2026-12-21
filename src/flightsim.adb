@@ -173,7 +173,7 @@ procedure Flightsim is
       Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
                 & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit|formation_view] [--pos LAT,LON[,HDG]]"
                 & " [--aircraft c172|f16|heli|b737|md82|b747] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
-                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap] [--mission julgran]"
+                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap] [--mission julgran|EKCH-ESDF]"
                 & " [--traffic air=LEVEL,bridge=..,ships=..,roads=..,details=..,labels=yes|no]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
@@ -271,8 +271,10 @@ begin
             Cfg.Auto_Takeoff := True;        --  for recordings (not in the usage text)
          elsif A = "--mission" then
             Cfg.Mission := To_Unbounded_String (Next);
-            if To_String (Cfg.Mission) /= "julgran" then
-               Put_Line ("--mission: unknown mission (julgran)");
+            if To_String (Cfg.Mission) /= "julgran"
+              and then not (Length (Cfg.Mission) = 9 and then Element (Cfg.Mission, 5) = '-')
+            then
+               Put_Line ("--mission: unknown mission (julgran, or a flight with ATC: EKCH-ESDF)");
                GNAT.OS_Lib.OS_Exit (1);
             end if;
          elsif A = "--orbit-rate" then
@@ -319,6 +321,13 @@ begin
       Cfg.Runway := Null_Unbounded_String;
       Cfg.Air_Ft := 0.0;
       Cfg.Aircraft_Id := To_Unbounded_String ("gripen");
+   end if;
+   --  a flight with ATC (EKCH-ESDF): on the departure runway
+   if Length (Cfg.Mission) = 9 then
+      Cfg.Use_Pos := False;
+      Cfg.Airport := To_Unbounded_String (Slice (Cfg.Mission, 1, 4));
+      Cfg.Runway := Null_Unbounded_String;
+      Cfg.Air_Ft := 0.0;
    end if;
    Sim.Init (Cfg);
 

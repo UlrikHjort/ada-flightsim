@@ -1,0 +1,1012 @@
+-- ***************************************************************************
+--                     Ada Flight Simulator - Flights with ATC
+--
+--           Copyright (C) 2026 By Ulrik Hørlyk Hjort
+--
+-- Permission is hereby granted, free of charge, to any person obtaining
+-- a copy of this software and associated documentation files (the
+-- "Software"), to deal in the Software without restriction, including
+-- without limitation the rights to use, copy, modify, merge, publish,
+-- distribute, sublicense, and/or sell copies of the Software, and to
+-- permit persons to whom the Software is furnished to do so, subject to
+-- the following conditions:
+--
+-- The above copyright notice and this permission notice shall be
+-- included in all copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+-- EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+-- MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+-- NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+-- LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+-- WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+-- ***************************************************************************
+
+with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
+with Ada.Numerics.Float_Random;
+with Ada.Strings.Unbounded;  use Ada.Strings.Unbounded;
+with Airports;
+with Autopilot;
+with Geo;
+with Math3D;     use Math3D;
+with Nav;
+with Voice;
+with Weather;
+
+package body Atc_Flight is
+
+   subtype Real is Long_Float;
+
+   ------------------------------------------------------------------
+   --  Small helpers: numbers on screen and on the radio
+   ------------------------------------------------------------------
+   function I (X : Real) return String is
+      S : constant String := Integer'Image (Integer (X));
+   begin
+      return (if S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
+   end I;
+
+   function Wrap180 (A : Real) return Real is
+      X : Real := A;
+   begin
+      while X > 180.0 loop X := X - 360.0; end loop;
+      while X < -180.0 loop X := X + 360.0; end loop;
+      return X;
+   end Wrap180;
+
+   function Wrap360 (A : Real) return Real is
+      X : Real := A;
+   begin
+      while X >= 360.0 loop X := X - 360.0; end loop;
+      while X < 0.0 loop X := X + 360.0; end loop;
+      return X;
+   end Wrap360;
+
+   Digit : constant array (0 .. 9) of access constant String :=
+     (new String'("zero"), new String'("one"), new String'("two"), new String'("three"), new String'("four"),
+      new String'("five"), new String'("six"), new String'("seven"), new String'("eight"), new String'("niner"));
+
+   --  digits one by one, runway letters as words: "22R" -> "two two right"
+   function Spell (S : String) return String is
+      R : Unbounded_String;
+      procedure Add (W : String) is
+      begin
+         if Length (R) > 0 then
+            Append (R, " ");
+         end if;
+         Append (R, W);
+      end Add;
+   begin
+      for C of S loop
+         case C is
+            when '0' .. '9' => Add (Digit (Character'Pos (C) - 48).all);
+            when 'L' => Add ("left");
+            when 'R' => Add ("right");
+            when 'C' => Add ("centre");
+            when others => null;
+         end case;
+      end loop;
+      return To_String (R);
+   end Spell;
+
+   function Three (H : Real) return String is       --  "245", to 5 degrees
+      N : constant Natural := (Natural (Real'Rounding (Wrap360 (H) / 5.0)) * 5) mod 360;
+      S : constant String := Natural'Image (N + 1000);
+   begin
+      return S (S'Last - 2 .. S'Last);
+   end Three;
+
+   function Spoken_Heading (H : Real) return String is (Spell (Three (H)));
+
+   function Km (M : Real) return String is (I (Real'Max (1.0, M / 1000.0)));
+
+   Transition_Ft : constant := 6000.0;      --  at and above: flight levels
+
+   function Round100 (Ft : Real) return Real is (Real'Rounding (Ft / 100.0) * 100.0);
+
+   function Alt_Shown (Ft : Real) return String is
+   begin
+      if Ft >= Transition_Ft then
+         declare
+            S : constant String := Integer'Image (Integer (Ft / 100.0) + 1000);
+         begin
+            return "FL" & S (S'Last - 2 .. S'Last);
+         end;
+      end if;
+      return I (Round100 (Ft)) & " ft";
+   end Alt_Shown;
+
+   Small : constant array (1 .. 19) of access constant String :=
+     (new String'("one"), new String'("two"), new String'("three"), new String'("four"), new String'("five"),
+      new String'("six"), new String'("seven"), new String'("eight"), new String'("nine"), new String'("ten"),
+      new String'("eleven"), new String'("twelve"), new String'("thirteen"), new String'("fourteen"),
+      new String'("fifteen"), new String'("sixteen"), new String'("seventeen"), new String'("eighteen"),
+      new String'("nineteen"));
+
+   --  "flight level two five zero", "three thousand five hundred feet"
+   function Alt_Said (Ft : Real) return String is
+   begin
+      if Ft >= Transition_Ft then
+         return "flight level " & Spell (I (Ft / 100.0));
+      end if;
+      declare
+         N : constant Natural := Natural (Round100 (Ft));
+         T : constant Natural := N / 1000;
+         H : constant Natural := (N mod 1000) / 100;
+      begin
+         return (if T > 0 then Small (T).all & " thousand" else "")
+           & (if H > 0 then (if T > 0 then " " else "") & Small (H).all & " hundred" else "")
+           & " feet";
+      end;
+   end Alt_Said;
+
+   procedure Local (Lat0, Lon0, Lat, Lon : Real; N, E : out Real) is
+   begin
+      N := (Lat - Lat0) * 110_540.0;
+      E := (Lon - Lon0) * 111_320.0 * Cos (Lat0 * Deg);
+   end Local;
+
+   function Bearing (Lat0, Lon0, Lat, Lon : Real) return Real is
+      N, E : Real;
+   begin
+      Local (Lat0, Lon0, Lat, Lon, N, E);
+      return Wrap360 (Arctan (E, N) / Deg);
+   end Bearing;
+
+   ------------------------------------------------------------------
+   --  The aircraft: callsign and speeds
+   ------------------------------------------------------------------
+   type Profile is record
+      Callsign, Spoken : Unbounded_String;
+      Ceiling_Ft  : Real := 30_000.0;
+      Cruise_Kt   : Real := 280.0;      --  IAS
+      Approach_Kt : Real := 150.0;
+      Clean_Kt    : Real := 200.0;      --  slowest with the flaps up
+      Full_Flap   : Real := 30.0;       --  deg, 0: no flaps
+      VS_Fpm      : Real := 1500.0;     --  autopilot climb and descent
+      Light, Heli : Boolean := False;
+   end record;
+
+   function U (S : String) return Unbounded_String renames To_Unbounded_String;
+
+   function Make_Profile (Id, Country : String) return Profile is
+      Reg   : constant String := (if Country = "DK" then "OY-" else "SE-");
+      Reg_S : constant String := (if Country = "DK" then "Oscar Yankee" else "Sierra Echo");
+   begin
+      if Id = "b737" then
+         return (U ("ORS123"), U ("Oresund one two three"), 35_000.0, 280.0, 150.0, 210.0, 30.0, 1500.0, False, False);
+      elsif Id = "md82" then
+         return (U ("ORS456"), U ("Oresund four five six"), 33_000.0, 280.0, 145.0, 200.0, 28.0, 1500.0, False, False);
+      elsif Id = "b747" then
+         return (U ("ORS7"), U ("Oresund seven heavy"), 37_000.0, 290.0, 160.0, 220.0, 25.0, 1500.0, False, False);
+      elsif Id = "gripen" then
+         return (U ("VIKING11"), U ("Viking one one"), 30_000.0, 350.0, 150.0, 150.0, 0.0, 1500.0, False, False);
+      elsif Id = "f16" then
+         return (U ("VIPER11"), U ("Viper one one"), 30_000.0, 350.0, 160.0, 160.0, 0.0, 1500.0, False, False);
+      elsif Id = "c172" then
+         return (U (Reg & "KAB"), U (Reg_S & " Kilo Alpha Bravo"), 5_500.0, 105.0, 70.0, 70.0, 0.0, 700.0,
+                 True, False);
+      elsif Id = "heli" then
+         return (U (Reg & "HRB"), U (Reg_S & " Hotel Romeo Bravo"), 1_500.0, 100.0, 60.0, 60.0, 0.0, 700.0,
+                 False, True);
+      end if;
+      return (U ("ORS99"), U ("Oresund niner niner"), 30_000.0, 280.0, 150.0, 200.0, 30.0, 1500.0, False, False);
+   end Make_Profile;
+
+   Prof : Profile;
+
+   function CS return String is (To_String (Prof.Spoken));      --  spoken callsign
+
+   ------------------------------------------------------------------
+   --  The route
+   ------------------------------------------------------------------
+   type Point_Kind is (Origin, Fix, Arrival, Downwind, IAF, IF_Fix, Threshold);
+   type Point is record
+      Lat, Lon : Real := 0.0;
+      Ident    : Unbounded_String;      --  shown: "ALM"
+      Name     : Unbounded_String;      --  spoken: "Alma"
+      Kind     : Point_Kind := Fix;
+   end record;
+   Max_Pts : constant := 16;
+   Pts     : array (1 .. Max_Pts) of Point;
+   N_Pts   : Natural := 0;
+   Target  : Positive := 2;            --  the next point
+
+   procedure Add_Point (P : Point) is
+   begin
+      if N_Pts < Max_Pts then
+         N_Pts := N_Pts + 1;
+         Pts (N_Pts) := P;
+      end if;
+   end Add_Point;
+
+   type Phase_Kind is (Ground, Climb_Out, Enroute, Descent, Approach, Final, Landed, Crashed);
+   Phase : Phase_Kind := Ground;
+
+   Dep_I, Dest_I : Positive := 1;
+   Dep_Rwy       : Unbounded_String;
+   Dep_Field_Ft  : Real := 0.0;
+   Cruise_Ft, Initial_Ft, Assigned : Real := 0.0;
+   Squawk        : Unbounded_String;
+   Gen           : Ada.Numerics.Float_Random.Generator;
+
+   --  the approach, once built (at the top of descent)
+   Approach_Built : Boolean := False;
+   Thr_Lat, Thr_Lon, Thr_Crs, Field_Ft, Int_Ft : Real := 0.0;
+   Rwy           : Unbounded_String;
+   Has_ILS       : Boolean := False;
+   ILS           : Nav.Station;
+   Cleared_App   : Boolean := False;
+
+   --  state of the pilot's aircraft, as last seen
+   Cur_Lat, Cur_Lon, Cur_Alt_Ft, Cur_Kt, Cur_Hdg : Real := 0.0;
+   Cur_Ground    : Boolean := True;
+   Cur_Target_Kt : Real := 0.0;
+
+   --  controller memory
+   Clock, Since_Call, Takeoff_T : Real := 0.0;
+   Said_Clearance, Said_Takeoff, Said_Departure, Said_Handoff, Said_Landing, Said_Gear : Boolean := False;
+   Handoff_Wait  : Real := -1.0;      --  seconds until the next controller answers
+   Info_Band     : Integer := -1;
+   Off_Hdg_T, Off_Alt_T, Off_Spd_T : Real := 0.0;
+   Corrections, Go_Arounds : Natural := 0;
+
+   --  the landing
+   Touched       : Boolean := False;
+   Last_VZ       : Real := 0.0;
+   Td_Sink, Td_Cross, Td_Along, Td_Time : Real := 0.0;
+   Score         : Integer := 0;
+
+   Msg : Unbounded_String;
+
+   procedure Call (Display, Spoken : String) is
+   begin
+      Msg := To_Unbounded_String (Display);
+      Voice.Say (Spoken);
+      Since_Call := 0.0;
+   end Call;
+
+   function Take_Message return String is
+      S : constant String := To_String (Msg);
+   begin
+      Msg := Null_Unbounded_String;
+      return S;
+   end Take_Message;
+
+   function Dep return Airports.Airport is (Airports.All_Airports (Dep_I));
+   function Dest return Airports.Airport is (Airports.All_Airports (Dest_I));
+
+   --  "Copenhagen", the name a controller uses
+   function Place (A : Airports.Airport) return String is
+     (if Length (A.City) > 0 then To_String (A.City) else To_String (A.Name));
+
+   function Control_Name (Country : String) return String is
+     (if Country = "SE" then "Sweden control"
+      elsif Country = "DK" then "Copenhagen control"
+      elsif Country = "NO" then "Norway control"
+      elsif Country = "FI" then "Helsinki control"
+      elsif Country = "DE" then "Bremen radar"
+      elsif Country = "PL" then "Warszawa control"
+      elsif Country = "NL" then "Amsterdam radar"
+      elsif Country = "GB" then "London control"
+      else Place (Dep) & " control");
+
+   function Wind_Shown return String is
+      W : constant Weather.Conditions := Weather.Current;
+   begin
+      if W.Wind_Kt < 2.0 then
+         return "wind calm";
+      end if;
+      return "wind " & Three (Real'Rounding (W.Wind_From / 10.0) * 10.0) & "/" & I (W.Wind_Kt) & " kt";
+   end Wind_Shown;
+
+   function Wind_Said return String is
+      W : constant Weather.Conditions := Weather.Current;
+   begin
+      if W.Wind_Kt < 2.0 then
+         return "wind calm";
+      end if;
+      return "wind " & Spell (Three (Real'Rounding (W.Wind_From / 10.0) * 10.0)) & " degrees, "
+        & Spell (I (W.Wind_Kt)) & " knots";
+   end Wind_Said;
+
+   function Dist_To (K : Positive) return Real is (Geo.Distance (Cur_Lat, Cur_Lon, Pts (K).Lat, Pts (K).Lon));
+
+   --  along the route from the aircraft to the last point
+   function Remaining return Real is
+      D : Real := Dist_To (Target);
+   begin
+      for K in Target .. N_Pts - 1 loop
+         D := D + Geo.Distance (Pts (K).Lat, Pts (K).Lon, Pts (K + 1).Lat, Pts (K + 1).Lon);
+      end loop;
+      return D;
+   end Remaining;
+
+   --  semicircular rule: odd thousands eastbound, even westbound (VFR: + 500 ft)
+   function Cruise_For (D_M, Course : Real) return Real is
+      East : constant Boolean := Wrap360 (Course) < 180.0;
+   begin
+      if Prof.Heli then
+         return 1_500.0;
+      elsif Prof.Light then
+         return (if East then (if D_M < 100_000.0 then 3_500.0 else 5_500.0)
+                 else (if D_M < 60_000.0 then 2_500.0 else 4_500.0));
+      end if;
+      declare
+         K : Integer := Integer (Clamp (D_M / 1000.0 * 100.0, 8_000.0, Prof.Ceiling_Ft) / 1000.0);
+      begin
+         if (K mod 2 = 1) /= East then
+            K := (if Real (K + 1) * 1000.0 <= Prof.Ceiling_Ft then K + 1 else K - 1);
+         end if;
+         return Real (K) * 1000.0;
+      end;
+   end Cruise_For;
+
+   --  VORs near the great circle, about one per 130 km
+   procedure Plan (Lat, Lon : Real) is
+      Dn, De : Real;
+   begin
+      N_Pts := 0;
+      Add_Point ((Lat, Lon, Dep.Ident, U (Place (Dep)), Origin));
+      Local (Lat, Lon, Dest.Lat, Dest.Lon, Dn, De);
+      declare
+         Len  : constant Real := Real'Max (1.0, Sqrt (Dn * Dn + De * De));
+         Un   : constant Real := Dn / Len;
+         Ue   : constant Real := De / Len;
+         K    : constant Natural := (if Len < 70_000.0 then 0
+                                     else Integer'Min (6, Integer'Max (1, Integer (Len / 130_000.0))));
+         Max_X : constant Real := Clamp (0.12 * Len, 10_000.0, 40_000.0);
+         Best  : array (1 .. 6) of Natural := (others => 0);
+         Best_X : array (1 .. 6) of Real := (others => Real'Last);
+      begin
+         for V in Airports.All_Navaids.First_Index .. Airports.All_Navaids.Last_Index loop
+            declare
+               use type Airports.Navaid_Kind;
+               X : Airports.Navaid renames Airports.All_Navaids (V);
+               N, E : Real;
+            begin
+               if K > 0 and then X.Kind = Airports.VOR and then abs (X.Lat - Lat) < 6.0 then
+                  Local (Lat, Lon, X.Lat, X.Lon, N, E);
+                  declare
+                     Along : constant Real := (N * Un + E * Ue) / Len;
+                     Cross : constant Real := abs (-N * Ue + E * Un);
+                  begin
+                     if Along > 0.12 and then Along < 0.85 and then Cross < Max_X then
+                        declare
+                           B : constant Positive :=
+                             Integer'Min (K, Integer (Real'Floor ((Along - 0.12) / 0.73 * Real (K))) + 1);
+                        begin
+                           if Cross < Best_X (B) then
+                              Best_X (B) := Cross;
+                              Best (B) := V;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+         for B in 1 .. K loop
+            if Best (B) /= 0 then
+               declare
+                  X : constant Airports.Navaid := Airports.All_Navaids (Best (B));
+               begin
+                  Add_Point ((X.Lat, X.Lon, X.Ident, X.Name, Fix));
+               end;
+            end if;
+         end loop;
+      end;
+      Add_Point ((Dest.Lat, Dest.Lon, Dest.Ident, U (Place (Dest)), Arrival));
+      Target := 2;
+   end Plan;
+
+   --  the first VOR (or the destination) for the clearance
+   function Via_Shown return String is
+     (if Pts (2).Kind = Arrival then "direct" else "via " & To_String (Pts (2).Ident));
+   function Via_Said return String is
+     (if Pts (2).Kind = Arrival then "direct" else "via " & To_String (Pts (2).Name));
+
+   --  NAV1 to the VOR ahead, OBS on the leg (the flight plan in the radio)
+   procedure Tune_Next is
+      St : Nav.Station;
+   begin
+      if not Cleared_App and then Target <= N_Pts and then Pts (Target).Kind = Fix
+        and then Nav.VOR_Near (To_String (Pts (Target).Ident), Pts (Target).Lat, Pts (Target).Lon, St)
+      then
+         Nav.Tune (St);
+         Nav.OBS := Bearing (Pts (Target - 1).Lat, Pts (Target - 1).Lon, Pts (Target).Lat, Pts (Target).Lon);
+      end if;
+   end Tune_Next;
+
+   ------------------------------------------------------------------
+   --  The approach: the runway into the wind, an initial fix 30 degrees off
+   --  the final course on the side the aircraft comes from, the final fix on
+   --  the centre line (10 nm out; light aircraft 5 nm), then the threshold
+   ------------------------------------------------------------------
+   procedure Build_Approach is
+      Lat, Lon, Elev, Hdg : Real;
+      Chosen : Unbounded_String;
+   begin
+      Airports.Runway_Start (Dest_I, "", Weather.Current.Wind_From, Lat, Lon, Elev, Hdg, Chosen);
+      Thr_Lat := Lat;
+      Thr_Lon := Lon;
+      Thr_Crs := Hdg;
+      Rwy := Chosen;
+      Field_Ft := Elev / 0.3048;
+      Has_ILS := not Prof.Heli and then Nav.ILS_For (Dest_I, To_String (Rwy), ILS);
+      if Has_ILS then
+         Thr_Crs := ILS.Course;
+      end if;
+      declare
+         Light : constant Boolean := Prof.Light or else Prof.Heli;
+         IF_D  : constant Real := (if Light then 9_300.0 else 18_500.0);
+         Back  : constant Real := (if Light then 6_000.0 else 12_000.0);
+         Off   : constant Real := Back * Tan (30.0 * Deg);
+         N, E  : Real;
+         C     : constant Real := Thr_Crs * Deg;
+         Along, Cross : Real;
+         Side  : Real;
+         function At_Point (A, X : Real; Id, Name : String; K : Point_Kind) return Point is
+            P : Point := (Thr_Lat, Thr_Lon, U (Id), U (Name), K);
+         begin
+            Geo.Offset (P.Lat, P.Lon, A * Sin (C) + X * Cos (C), A * Cos (C) - X * Sin (C));
+            return P;
+         end At_Point;
+      begin
+         Int_Ft := Round100 (Field_Ft + (if Light then 1_500.0 else 3_000.0));
+         Local (Thr_Lat, Thr_Lon, Cur_Lat, Cur_Lon, N, E);
+         Along := N * Cos (C) + E * Sin (C);
+         Cross := -N * Sin (C) + E * Cos (C);
+         Side := (if Cross >= 0.0 then 1.0 else -1.0);
+         N_Pts := 0;
+         Add_Point ((Cur_Lat, Cur_Lon, U ("PPOS"), U (""), Fix));
+         if Along > -IF_D then
+            --  coming from beyond the field: downwind first, abeam the runway
+            Add_Point (At_Point (0.0, Side * (Off + 3_000.0), "DWND", "downwind", Downwind));
+         end if;
+         Add_Point (At_Point (-(IF_D + Back), Side * Off, "IAF", "the initial fix", IAF));
+         Add_Point (At_Point (-IF_D, 0.0, "FAF", "the final fix", IF_Fix));
+         Add_Point (At_Point (0.0, 0.0, "RWY" & To_String (Rwy), "runway " & Spell (To_String (Rwy)), Threshold));
+         Target := 2;
+      end;
+      Approach_Built := True;
+      Cleared_App := False;
+      Said_Landing := False;
+      Said_Gear := False;
+      Info_Band := -1;
+   end Build_Approach;
+
+   function Thr_Dist return Real is
+     (if Approach_Built then Geo.Distance (Cur_Lat, Cur_Lon, Thr_Lat, Thr_Lon) else Real'Last);
+
+   --  along the final course from the threshold (negative: before it), and to the right of it
+   procedure Runway_Coords (Lat, Lon : Real; Along, Cross : out Real) is
+      N, E : Real;
+      C : constant Real := Thr_Crs * Deg;
+   begin
+      Local (Thr_Lat, Thr_Lon, Lat, Lon, N, E);
+      Along := N * Cos (C) + E * Sin (C);
+      Cross := -N * Sin (C) + E * Cos (C);
+   end Runway_Coords;
+
+   ------------------------------------------------------------------
+   function Steer_Heading return Long_Float is
+   begin
+      if not Active or else Target > N_Pts or else Target < 2 then
+         return Cur_Hdg;
+      end if;
+      declare
+         A : constant Point := Pts (Target - 1);
+         B : constant Point := Pts (Target);
+         Course : constant Real := Bearing (A.Lat, A.Lon, B.Lat, B.Lon);
+         N, E : Real;
+         Cr : constant Real := Course * Deg;
+      begin
+         Local (A.Lat, A.Lon, Cur_Lat, Cur_Lon, N, E);
+         return Wrap360 (Course - Clamp (Arctan ((-N * Sin (Cr) + E * Cos (Cr)) / 2_000.0) / Deg, -45.0, 45.0));
+      end;
+   end Steer_Heading;
+
+   function Route_Active return Boolean is
+     (Active and then Phase in Climb_Out .. Approach and then Target <= N_Pts
+      and then Pts (Target).Kind /= Threshold);
+
+   function Assigned_Ft return Long_Float is (Assigned);
+
+   function Flap_Min (P : Aircraft.State) return Real is
+     (if Prof.Full_Flap <= 0.0 then Prof.Approach_Kt
+      else Prof.Approach_Kt + (Prof.Clean_Kt - Prof.Approach_Kt) * (1.0 - Clamp (P.Flap_Deg / Prof.Full_Flap, 0.0, 1.0)));
+
+   function Target_Kt (P : Aircraft.State) return Long_Float is
+      Alt  : constant Real := P.Alt / 0.3048;
+      Jet  : constant Boolean := not (Prof.Light or else Prof.Heli);
+      Slow : constant Boolean := Jet and then Alt < 10_000.0;
+      Base : Real;
+   begin
+      case Phase is
+         when Approach =>
+            Base := Prof.Approach_Kt
+              + (if Prof.Light or else Prof.Heli then 15.0
+                 elsif not Cleared_App then 70.0
+                 elsif Thr_Dist > 20_000.0 then 40.0 else 20.0);
+         when Final | Landed | Crashed =>
+            Base := Prof.Approach_Kt + (if Thr_Dist > 6_000.0 then 10.0 else 0.0);
+         when others =>
+            Base := (if Slow then Real'Min (250.0, Prof.Cruise_Kt) else Prof.Cruise_Kt);
+      end case;
+      if Phase = Descent and then Jet and then Alt < 12_000.0 then
+         Base := Real'Min (Base, 250.0);         --  slow down before FL100
+      end if;
+      return Real'Max (Base, Flap_Min (P));
+   end Target_Kt;
+
+   ------------------------------------------------------------------
+   procedure Start (Dep_Idx, Dest_Idx : Positive; Rwy_Ident : String;
+                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String) is
+      pragma Unreferenced (Hdg);
+   begin
+      Dep_I := Dep_Idx;
+      Dest_I := Dest_Idx;
+      Dep_Rwy := U (Rwy_Ident);
+      Prof := Make_Profile (Aircraft_Id, To_String (Dep.Country));
+      Cur_Lat := Lat;
+      Cur_Lon := Lon;
+      Dep_Field_Ft := Dep.Elev_M / 0.3048;
+      Plan (Lat, Lon);
+      declare
+         D : constant Real := Geo.Distance (Lat, Lon, Dest.Lat, Dest.Lon);
+      begin
+         Cruise_Ft := Cruise_For (D, Bearing (Lat, Lon, Dest.Lat, Dest.Lon));
+      end;
+      Initial_Ft := (if Prof.Light or else Prof.Heli then Cruise_Ft
+                     else Real'Min (Cruise_Ft, Round100 (Dep_Field_Ft / 1000.0) * 1000.0 + 5_000.0));
+      Initial_Ft := Real'Min (Cruise_Ft, Real'Rounding (Initial_Ft / 1000.0) * 1000.0);
+      Assigned := Initial_Ft;
+      Ada.Numerics.Float_Random.Reset (Gen);
+      declare
+         function Oct return Character is
+           (Character'Val (48 + Integer'Min (7, Integer (Real'Floor
+              (Real (Ada.Numerics.Float_Random.Random (Gen)) * 8.0)))));
+      begin
+         Squawk := U ((1 => Character'Val (49 + Integer'Min (5, Integer (Real'Floor
+                         (Real (Ada.Numerics.Float_Random.Random (Gen)) * 6.0))))) & Oct & Oct & Oct);
+      end;
+      Phase := Ground;
+      Approach_Built := False;
+      Cleared_App := False;
+      Clock := 0.0;
+      Since_Call := 100.0;
+      Takeoff_T := 0.0;
+      Said_Clearance := False;
+      Said_Takeoff := False;
+      Said_Departure := False;
+      Said_Handoff := False;
+      Said_Landing := False;
+      Said_Gear := False;
+      Handoff_Wait := -1.0;
+      Info_Band := -1;
+      Off_Hdg_T := 0.0;
+      Off_Alt_T := 0.0;
+      Off_Spd_T := 0.0;
+      Corrections := 0;
+      Go_Arounds := 0;
+      Touched := False;
+      Score := 0;
+      Msg := Null_Unbounded_String;
+      Active := True;
+   end Start;
+
+   procedure Stop is
+   begin
+      Active := False;
+   end Stop;
+
+   ------------------------------------------------------------------
+   --  passing the points of the route
+   ------------------------------------------------------------------
+   procedure Check_Points (P : Aircraft.State) is
+   begin
+      if Target > N_Pts or else Pts (Target).Kind = Threshold or else Target < 2 then
+         return;
+      end if;
+      declare
+         A : constant Point := Pts (Target - 1);
+         B : constant Point := Pts (Target);
+         D : constant Real := Dist_To (Target);
+         N, E, Ln, Le : Real;
+         Pass_R : constant Real := (if Prof.Light or else Prof.Heli then 1_500.0 else 2_500.0);
+      begin
+         Local (A.Lat, A.Lon, P.Lat, P.Lon, N, E);
+         Local (A.Lat, A.Lon, B.Lat, B.Lon, Ln, Le);
+         if not (D < Pass_R or else (D < 8_000.0 and then N * Ln + E * Le > Ln * Ln + Le * Le)) then
+            return;
+         end if;
+         if B.Kind = Arrival then
+            --  over the destination before the descent (a short flight): the approach now
+            Build_Approach;
+            Phase := Descent;
+            Assigned := Int_Ft;
+            Call ("Descend to " & Alt_Shown (Int_Ft) & ", expect " & (if Has_ILS then "ILS" else "visual")
+                  & " approach runway " & To_String (Rwy),
+                  CS & ", descend to " & Alt_Said (Int_Ft) & ", expect " & (if Has_ILS then "I L S" else "visual")
+                  & " approach runway " & Spell (To_String (Rwy)) & ".");
+            return;
+         end if;
+         Target := Target + 1;
+         Info_Band := -1;
+         Off_Hdg_T := 0.0;
+         declare
+            Nx    : constant Point := Pts (Target);
+            Steer : constant Real := Steer_Heading;
+            Turn  : constant Real := Wrap180 (Steer - P.Heading);
+            Side  : constant String := (if Turn < 0.0 then "left" else "right");
+         begin
+            case B.Kind is
+               when Fix =>
+                  if Nx.Kind = Fix or else Nx.Kind = Arrival then
+                     Call ("Passing " & To_String (B.Ident) & ". Direct " & To_String (Nx.Ident) & " "
+                           & To_String (Nx.Name) & ", heading " & Three (Steer) & ", " & Km (Dist_To (Target)) & " km",
+                           CS & ", passing " & To_String (B.Name) & ", proceed direct " & To_String (Nx.Name)
+                           & ", heading " & Spoken_Heading (Steer) & ", " & Km (Dist_To (Target)) & " kilometres.");
+                  end if;
+                  Tune_Next;
+               when Downwind =>
+                  Call ("Turn " & Side & " heading " & Three (Steer) & ", downwind",
+                        CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ".");
+               when IAF =>
+                  --  the approach clearance; the radio on the ILS, the autopilot armed
+                  Phase := Approach;
+                  Cleared_App := True;
+                  Assigned := Int_Ft;
+                  if Has_ILS then
+                     Nav.Tune (ILS);
+                     declare
+                        use type Autopilot.Lateral_Mode;
+                     begin
+                        if Autopilot.Engaged and then Autopilot.Lateral = Autopilot.Route then
+                           declare
+                              Unused : constant String := Autopilot.Arm_Approach (P);
+                              pragma Unreferenced (Unused);
+                           begin
+                              null;
+                           end;
+                        end if;
+                     end;
+                  end if;
+                  Call ("Turn " & Side & " heading " & Three (Steer) & ", " & Alt_Shown (Int_Ft)
+                        & ", cleared " & (if Has_ILS then "ILS" else "visual") & " approach runway "
+                        & To_String (Rwy) & (if Has_ILS then "  (NAV1: " & Nav.Label (ILS) & ")" else ""),
+                        CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ", maintain "
+                        & Alt_Said (Int_Ft) & " until established, cleared " & (if Has_ILS then "I L S" else "visual")
+                        & " approach runway " & Spell (To_String (Rwy)) & ".");
+               when others =>
+                  null;
+            end case;
+         end;
+      end;
+   end Check_Points;
+
+   ------------------------------------------------------------------
+   --  the controller: clearances, hand-offs and corrections
+   ------------------------------------------------------------------
+   procedure Controller (P : Aircraft.State; Dt : Real) is
+      Alt_P : constant Real := P.Alt / 0.3048;
+      Steer : constant Real := Steer_Heading;
+      Turn  : constant Real := Wrap180 (Steer - P.Heading);
+      Side  : constant String := (if Turn < 0.0 then "left" else "right");
+      VS    : constant Real := -P.V_NED.Z * 196.85;
+   begin
+      Since_Call := Since_Call + Dt;
+      case Phase is
+         when Ground =>
+            if not Said_Clearance and then Clock > 3.0 then
+               Said_Clearance := True;
+               Call (Place (Dep) & " delivery: " & To_String (Prof.Callsign) & " cleared to "
+                     & To_String (Dest.Ident) & " " & Via_Shown & ", runway " & To_String (Dep_Rwy) & ", climb "
+                     & Alt_Shown (Initial_Ft) & ", squawk " & To_String (Squawk),
+                     CS & ", " & Place (Dep) & " delivery, cleared to " & Place (Dest) & " " & Via_Said
+                     & ", departure runway " & Spell (To_String (Dep_Rwy)) & ", climb " & Alt_Said (Initial_Ft)
+                     & ", squawk " & Spell (To_String (Squawk)) & ".");
+            elsif Said_Clearance and then not Said_Takeoff and then Clock > 16.0 then
+               Said_Takeoff := True;
+               Call (Place (Dep) & " tower: runway " & To_String (Dep_Rwy) & ", " & Wind_Shown
+                     & ", cleared for take-off",
+                     CS & ", " & Place (Dep) & " tower, runway " & Spell (To_String (Dep_Rwy)) & ", "
+                     & Wind_Said & ", cleared for take-off.");
+            end if;
+            return;
+
+         when Climb_Out =>
+            if not Said_Departure and then P.AGL > 300.0 then
+               Said_Departure := True;
+               Assigned := Cruise_Ft;
+               Phase := Enroute;
+               Call (Place (Dep) & " departure: radar contact. Climb " & Alt_Shown (Cruise_Ft) & ", direct "
+                     & To_String (Pts (Target).Ident) & ", heading " & Three (Steer),
+                     CS & ", " & Place (Dep) & " departure, radar contact. Climb " & Alt_Said (Cruise_Ft)
+                     & ", proceed direct " & To_String (Pts (Target).Name) & ", heading "
+                     & Spoken_Heading (Steer) & ".");
+               Tune_Next;
+            end if;
+            return;
+
+         when Enroute =>
+            --  hand-off to the area controller, who answers a little later
+            if not Said_Handoff and then Remaining > 80_000.0 and then Since_Call > 15.0
+              and then Geo.Distance (P.Lat, P.Lon, Dep.Lat, Dep.Lon) > 45_000.0
+            then
+               Said_Handoff := True;
+               Handoff_Wait := 9.0;
+               Call ("Contact " & Control_Name (To_String (Dep.Country)),
+                     CS & ", contact " & Control_Name (To_String (Dep.Country)) & ", good day.");
+               return;
+            end if;
+            if Handoff_Wait >= 0.0 then
+               Handoff_Wait := Handoff_Wait - Dt;
+               if Handoff_Wait < 0.0 then
+                  Call (Control_Name (To_String (Dep.Country)) & ": radar contact, "
+                        & (if abs (Alt_P - Assigned) < 300.0 then "maintain " else "continue climb ")
+                        & Alt_Shown (Assigned),
+                        CS & ", " & Control_Name (To_String (Dep.Country)) & ", radar contact, "
+                        & (if abs (Alt_P - Assigned) < 300.0 then "maintain " else "continue climb ")
+                        & Alt_Said (Assigned) & ".");
+                  return;
+               end if;
+            end if;
+            --  top of descent: down to the intercept altitude at the autopilot's rate
+            declare
+               To_Lose : constant Real := Real'Max (0.0, Alt_P - (Dest.Elev_M / 0.3048 + 3_000.0));
+               Gs_M_Min : constant Real := Real'Max (P.GS_Kt, 100.0) * 0.514_444 * 60.0;
+               Desc_D : constant Real := To_Lose / Prof.VS_Fpm * Gs_M_Min + 25_000.0;
+            begin
+               if Remaining <= Desc_D and then Since_Call > 6.0 then
+                  Build_Approach;
+                  Phase := Descent;
+                  Assigned := Int_Ft;
+                  Call (Place (Dest) & " approach: descend to " & Alt_Shown (Int_Ft) & ", QNH "
+                        & I (Weather.Current.QNH_HPa) & ", expect " & (if Has_ILS then "ILS" else "visual")
+                        & " runway " & To_String (Rwy) & ". Heading " & Three (Steer_Heading)
+                        & (if Pts (Target).Kind = Downwind then " for downwind" else ""),
+                        CS & ", " & Place (Dest) & " approach, descend to " & Alt_Said (Int_Ft) & ", Q N H "
+                        & Spell (I (Weather.Current.QNH_HPa)) & ", expect " & (if Has_ILS then "I L S" else "visual")
+                        & " approach runway " & Spell (To_String (Rwy)) & ". Turn heading "
+                        & Spoken_Heading (Steer_Heading) & ".");
+                  return;
+               end if;
+            end;
+            --  where to and how far, every 50 km
+            declare
+               Band : constant Integer := Integer (Real'Floor (Dist_To (Target) / 50_000.0));
+            begin
+               if Info_Band < 0 then
+                  Info_Band := Band;
+               elsif Band < Info_Band then
+                  Info_Band := Band;
+                  if Since_Call > 30.0 then
+                     Call (To_String (Pts (Target).Ident) & " " & Km (Dist_To (Target)) & " km, heading " & Three (Steer),
+                           CS & ", " & To_String (Pts (Target).Name) & " " & Km (Dist_To (Target))
+                           & " kilometres, heading " & Spoken_Heading (Steer) & ".");
+                     return;
+                  end if;
+               end if;
+            end;
+
+         when Approach =>
+            if Cleared_App and then not Said_Landing and then Thr_Dist < (if Prof.Light then 8_000.0 else 14_000.0)
+              and then Target <= N_Pts and then Pts (Target).Kind = Threshold
+            then
+               Said_Landing := True;
+               Phase := Final;
+               Call (Place (Dest) & " tower: runway " & To_String (Rwy) & ", " & Wind_Shown & ", cleared to land",
+                     CS & ", " & Place (Dest) & " tower, runway " & Spell (To_String (Rwy)) & ", " & Wind_Said
+                     & ", cleared to land.");
+               return;
+            end if;
+
+         when Descent =>
+            null;
+
+         when Final =>
+            if not Said_Gear and then Thr_Dist < 7_000.0 and then P.AGL < 450.0 and then P.Gear_Pos < 0.5 then
+               Said_Gear := True;
+               Call ("Check gear down", CS & ", check gear down.");
+            end if;
+            return;
+
+         when others =>
+            return;
+      end case;
+
+      --  corrections (Enroute, Descent, Approach): heading, then altitude, then speed
+      Off_Hdg_T := (if Route_Active and then abs Turn > 20.0 and then Dist_To (Target) > 3_000.0
+                      and then not (Turn > 0.0 and then P.Roll > 8.0)
+                      and then not (Turn < 0.0 and then P.Roll < -8.0)
+                    then Off_Hdg_T + Dt else 0.0);
+      Off_Alt_T := (if abs (Alt_P - Assigned) > 400.0
+                      and then Target <= N_Pts and then Pts (Target).Kind /= Threshold   --  not on the glide slope
+                      and then not ((Assigned - Alt_P) * VS > 0.0 and then abs VS > 300.0)
+                    then Off_Alt_T + Dt else 0.0);
+      Off_Spd_T := (if not (Prof.Light or else Prof.Heli) and then Alt_P < 10_000.0 and then P.IAS_Kt > 265.0
+                    then Off_Spd_T + Dt else 0.0);
+      if Off_Hdg_T > 8.0 and then Since_Call > 30.0 then
+         Off_Hdg_T := 0.0;
+         Corrections := Corrections + 1;
+         Call ("Turn " & Side & " heading " & Three (Steer),
+               CS & ", turn " & Side & " heading " & Spoken_Heading (Steer) & ".");
+      elsif Off_Alt_T > 12.0 and then Since_Call > 25.0 then
+         Off_Alt_T := 0.0;
+         Corrections := Corrections + 1;
+         Call ((if Alt_P < Assigned then "Climb" else "Descend") & " and maintain " & Alt_Shown (Assigned),
+               CS & ", " & (if Alt_P < Assigned then "climb" else "descend") & " and maintain "
+               & Alt_Said (Assigned) & ".");
+      elsif Off_Spd_T > 15.0 and then Since_Call > 25.0 then
+         Off_Spd_T := 0.0;
+         Corrections := Corrections + 1;
+         Call ("Reduce speed to 250 kt below FL100",
+               CS & ", reduce speed two five zero knots.");
+      end if;
+   end Controller;
+
+   ------------------------------------------------------------------
+   --  landing, go-around and the score
+   ------------------------------------------------------------------
+   procedure Go_Around is
+   begin
+      Go_Arounds := Go_Arounds + 1;
+      Touched := False;
+      Build_Approach;
+      Phase := Descent;
+      Assigned := Int_Ft;
+      Call ("Go around: climb " & Alt_Shown (Int_Ft) & ", fly runway heading, then the vectors again",
+            CS & ", go around. Climb " & Alt_Said (Int_Ft) & ", fly runway heading.");
+   end Go_Around;
+
+   procedure Landing (P : Aircraft.State; Was_Ground : Boolean) is
+      Along, Cross : Real;
+   begin
+      if not Approach_Built or else Phase not in Descent .. Final then
+         return;
+      end if;
+      Runway_Coords (P.Lat, P.Lon, Along, Cross);
+      if P.On_Ground and then not Was_Ground and then not Touched and then abs Cross < 300.0
+        and then Along > -1_000.0 and then Along < 5_000.0
+      then
+         Touched := True;
+         Td_Sink := Last_VZ * 196.85;
+         Td_Cross := Cross;
+         Td_Along := Along;
+         Td_Time := Clock - Takeoff_T;
+      elsif Touched and then not P.On_Ground and then P.AGL > 30.0 then
+         Go_Around;                           --  touch and go
+      elsif Touched and then P.On_Ground and then P.GS_Kt < 40.0 then
+         Phase := Landed;
+         declare
+            Pts_Lost : Integer := 0;
+         begin
+            Pts_Lost := Pts_Lost + (if Td_Sink > 600.0 then 30 elsif Td_Sink > 360.0 then 15
+                                    elsif Td_Sink > 240.0 then 5 else 0);
+            Pts_Lost := Pts_Lost + (if abs Td_Cross > 15.0 then 20 elsif abs Td_Cross > 7.0 then 8 else 0);
+            Pts_Lost := Pts_Lost + (if Td_Along < 100.0 or else Td_Along > 900.0 then 15 else 0);
+            Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds;
+            Score := Integer'Max (0, 100 - Pts_Lost);
+         end;
+         Call ("Landed at " & Place (Dest) & ". Score" & Score'Image & "/100",
+               CS & ", welcome to " & Place (Dest) & ". Vacate the runway when able, taxi to the apron.");
+      elsif not Touched and then not P.On_Ground and then Along > 1_500.0 and then abs Cross < 1_500.0
+        and then P.AGL < 300.0 and then Cleared_App
+      then
+         Go_Around;                           --  over the runway and not down
+      end if;
+   end Landing;
+
+   procedure Update (Dt : Long_Float; P : Aircraft.State) is
+      Was_Ground : constant Boolean := Cur_Ground;
+   begin
+      if not Active then
+         return;
+      end if;
+      Clock := Clock + Dt;
+      Cur_Lat := P.Lat;
+      Cur_Lon := P.Lon;
+      Cur_Alt_Ft := P.Alt / 0.3048;
+      Cur_Kt := P.IAS_Kt;
+      Cur_Hdg := P.Heading;
+      Cur_Ground := P.On_Ground;
+      Cur_Target_Kt := Target_Kt (P);
+      if P.Crashed then
+         if Phase /= Crashed then
+            Phase := Crashed;
+            Msg := U ("Crashed. R starts the flight again");
+         end if;
+         return;
+      end if;
+      if Phase = Landed then
+         return;
+      end if;
+      if Phase = Ground and then not P.On_Ground and then P.AGL > 5.0 then
+         Phase := Climb_Out;
+         Takeoff_T := Clock;
+         Said_Clearance := True;
+         Said_Takeoff := True;
+      end if;
+      Landing (P, Was_Ground);
+      if Phase /= Landed then
+         Check_Points (P);
+         Controller (P, Dt);
+      end if;
+      if not P.On_Ground then
+         Last_VZ := P.V_NED.Z;
+      end if;
+   end Update;
+
+   ------------------------------------------------------------------
+   --  HUD
+   ------------------------------------------------------------------
+   function Good return Boolean is
+     (Active and then Phase in Enroute .. Final
+      and then abs (Cur_Alt_Ft - Assigned) < 300.0
+      and then (not Route_Active or else abs Wrap180 (Steer_Heading - Cur_Hdg) < 15.0));
+
+   function Status (Line : Positive) return String is
+      Head : constant String :=
+        To_String (Prof.Callsign) & "  " & To_String (Dep.Ident) & " - " & To_String (Dest.Ident) & " "
+        & Place (Dest) & ": ";
+   begin
+      if not Active then
+         return "";
+      end if;
+      case Line is
+         when 1 =>
+            return Head &
+              (case Phase is
+                  when Ground    => (if Said_Takeoff then "cleared for take-off, runway " & To_String (Dep_Rwy)
+                                     else "on runway " & To_String (Dep_Rwy) & ", wait for the clearance"),
+                  when Climb_Out => "take-off",
+                  when Enroute   => (if abs (Cur_Alt_Ft - Cruise_Ft) < 300.0 then "cruise" else "climb"),
+                  when Descent   => "descent",
+                  when Approach  => (if Cleared_App then (if Has_ILS then "ILS" else "visual") & " approach runway "
+                                     & To_String (Rwy) else "vectors"),
+                  when Final     => "final, runway " & To_String (Rwy) & ", cleared to land",
+                  when Landed    => "landed",
+                  when Crashed   => "crashed");
+         when 2 =>
+            case Phase is
+               when Landed =>
+                  return "Touchdown " & I (Td_Sink) & " fpm ("
+                    & (if Td_Sink < 240.0 then "smooth" elsif Td_Sink < 600.0 then "firm" else "hard") & "), "
+                    & I (abs Td_Cross) & " m " & (if Td_Cross < 0.0 then "left" else "right") & " of the centre line, "
+                    & I (Td_Along) & " m past the threshold";
+               when Crashed =>
+                  return "R starts the flight again, Missions > End mission stops";
+               when Ground =>
+                  return "Route: " & (if N_Pts > 2 then To_String (Pts (2).Ident) & " ... " else "")
+                    & To_String (Dest.Ident) & ", " & Km (Remaining) & " km at " & Alt_Shown (Cruise_Ft)
+                    & "   (F4 repeats the last call)";
+               when others =>
+                  if Route_Active then
+                     return "Next: " & To_String (Pts (Target).Ident)
+                       & (if Pts (Target).Kind = Fix and then Length (Pts (Target).Name) > 0
+                          then " " & To_String (Pts (Target).Name) else "")
+                       & " " & Km (Dist_To (Target)) & " km, steer " & Three (Steer_Heading)
+                       & " deg   (D: the autopilot follows route, altitude and speed)";
+                  end if;
+                  return "Runway " & To_String (Rwy) & " " & Km (Thr_Dist) & " km"
+                    & (if Has_ILS then ": follow the ILS (" & Nav.Label (ILS) & ")" else ": land visually");
+            end case;
+         when 3 =>
+            case Phase is
+               when Landed =>
+                  return "Flight " & I (Td_Time / 60.0) & " min," & Corrections'Image & " corrections,"
+                    & Go_Arounds'Image & " go-arounds.  Score" & Score'Image & "/100.  R flies it again";
+               when Crashed | Ground =>
+                  return "";
+               when others =>
+                  return "Cleared " & Alt_Shown (Assigned) & ", " & I (Real'Rounding (Cur_Target_Kt / 5.0) * 5.0)
+                    & " kt      now " & I (Round100 (Cur_Alt_Ft)) & " ft, " & I (Cur_Kt) & " kt";
+            end case;
+         when others =>
+            return "";
+      end case;
+   end Status;
+end Atc_Flight;

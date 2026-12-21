@@ -85,6 +85,7 @@ Options:
 | `--orbit AZ,EL,DIST` | orbit camera: azimuth from behind the aircraft, elevation (degrees), distance (m) |
 | `--orbit-rate DEG/S` | turn the orbit camera around the aircraft by itself |
 | `--mission julgran` | start the julgransflygning at Ronneby, leading the formation (see Missions) |
+| `--mission EKCH-ESDF` | start a flight with ATC from one airport to another, in the aircraft of `--aircraft` (see Missions) |
 | `--slot 2..11` | your place in the formation (default 3: front row, right) |
 | `--movie SECONDS[,FPS]` | with `--shot`: let the simulation run and save every frame (`FILE-0001.png` ...) at a fixed time step (default 15 fps), however slow the renderer is |
 | `--no-panel` | hide the instrument panel |
@@ -99,7 +100,7 @@ Bridge from OpenStreetMap. The next visit loads in seconds.
 ### Menus
 
 * **Simulation**: location / airport, reset, pause, quit.
-* **Missions**: julgransflygning (fly in the formation, or watch it), end mission.
+* **Missions**: julgransflygning (fly in the formation, or watch it), flights with ATC (ready-made, or plan your own), end mission.
 * **Aircraft**: choose an aircraft; gear and speed brake.
 * **Environment**: date and time, weather, traffic and activity.
   * Date and time: calendar, UTC or local time, sunrise/noon/sunset/night for
@@ -169,6 +170,37 @@ Rønne 13:30, Copenhagen 13:50, Ängelholm 14:04, Malmö 14:14, Hässleholm 14:3
 Environment → Date and time changes it. During a mission the C key has a fourth
 view, the whole formation from outside; the orbit keys turn it and the zoom keys
 move in and out.
+
+### Flights with ATC
+
+Fly from one airport to another with an air traffic controller on the radio
+(listen only: you fly what you are told). Missions → Fly with ATC has
+ready-made flights (Copenhagen – Ronneby, Göteborg – Copenhagen, Malmö – Visby,
+Billund – Malmö, Arlanda – Copenhagen in the jumbo, Ronneby – Bornholm in the
+Gripen, Roskilde – Ängelholm in the Cessna); Missions → Plan a flight with ATC
+takes any two airports (ICAO codes) and any aircraft.
+
+* **The route** goes over the VORs near the great circle, about one every
+  130 km (NAV1 is tuned to the next one), at a cruise altitude for the
+  distance and the aircraft: odd flight levels eastbound, even westbound
+  (light aircraft: 3500 / 4500 ft).
+* **The controller**: delivery gives the clearance (destination, first VOR,
+  runway, initial climb, squawk), the tower the take-off clearance with the
+  wind, departure the climb to cruise and the first heading. Further on comes
+  a hand-off to the area controller, then the descent from the destination's
+  approach controller at the top of descent, with QNH and the runway in use
+  (into the wind). Radar vectors follow, by a downwind leg if you come from
+  beyond the field, to an intercept 30° onto the final course. Then the ILS
+  clearance (NAV1 is tuned to it) and the landing clearance with a gear check.
+  It corrects your heading, your altitude and speeds above 250 kt below FL100.
+  It sends you around when you fly over the runway without landing.
+* **The score**: touchdown sink rate, distance from the centre line and past
+  the threshold, corrections and go-arounds, out of 100. R flies the flight
+  again.
+* **The autopilot** (A, Y, then D) flies the route, the altitudes and the
+  speeds the controller gives, slows for the approach as far as the flaps
+  allow, and captures the ILS by itself. Take off, set the flaps and gear for
+  the approach, and land it from 100 ft.
 
 ### Live air traffic
 
@@ -328,7 +360,8 @@ active modes in green and armed modes in white.
 * D arms the approach: the localizer is captured from an intercept heading,
   then the glide slope.
 * In a mission, D first makes the autopilot follow the mission's route (RTE);
-  pressing D again arms the approach.
+  pressing D again arms the approach. In a flight with ATC it also flies the
+  altitudes and (with the autothrottle) the speeds the controller gives.
 * There is no autoland: the autopilot hands over at 100 ft.
 * A firm stick input disconnects the autopilot; moving the throttle disconnects
   the autothrottle.

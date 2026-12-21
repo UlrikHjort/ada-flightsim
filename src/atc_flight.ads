@@ -1,0 +1,79 @@
+-- ***************************************************************************
+--                     Ada Flight Simulator - Flights with ATC
+--
+--           Copyright (C) 2026 By Ulrik Hørlyk Hjort
+--
+-- Permission is hereby granted, free of charge, to any person obtaining
+-- a copy of this software and associated documentation files (the
+-- "Software"), to deal in the Software without restriction, including
+-- without limitation the rights to use, copy, modify, merge, publish,
+-- distribute, sublicense, and/or sell copies of the Software, and to
+-- permit persons to whom the Software is furnished to do so, subject to
+-- the following conditions:
+--
+-- The above copyright notice and this permission notice shall be
+-- included in all copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+-- EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+-- MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+-- NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+-- LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+-- WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+-- ***************************************************************************
+
+--  Flights with ATC: from one airport to another under the instructions of a
+--  (listen-only) air traffic controller.  The route goes over VORs near the
+--  great circle; the controller gives the clearance, the take-off clearance,
+--  climb and hand-offs, the descent, radar vectors to a 30 degree intercept
+--  of the ILS and the landing clearance, corrects heading, altitude and the
+--  250 kt limit below FL100, and scores the landing.  The autopilot in route
+--  mode (D) follows the route, the altitudes and the speeds.
+with Aircraft;
+
+package Atc_Flight is
+
+   Active : Boolean := False;
+
+   --  a new flight: the aircraft stands on runway Rwy_Ident of the departure
+   --  airport (threshold Lat/Lon, runway heading Hdg); Aircraft_Id "b737" ...
+   procedure Start (Dep_Idx, Dest_Idx : Positive; Rwy_Ident : String;
+                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String);
+   procedure Stop;
+
+   --  each frame while Active
+   procedure Update (Dt : Long_Float; P : Aircraft.State);
+
+   --  for the HUD: a few lines of status ("" past the last line)
+   function Status (Line : Positive) return String;
+   function Good return Boolean;               --  on course, height and speed
+
+   --  the heading to steer along the route, and whether there is route left
+   --  for the autopilot to follow (until the final approach fix)
+   function Steer_Heading return Long_Float;
+   function Route_Active return Boolean;
+
+   --  the altitude (ft) ATC has cleared, and the speed (kt IAS) to fly now
+   function Assigned_Ft return Long_Float;
+   function Target_Kt (P : Aircraft.State) return Long_Float;
+
+   --  messages for the screen, "" if none; cleared when read
+   function Take_Message return String;
+
+   --  ready-made flights for the Missions menu
+   type Text is access constant String;
+   type Preset is record
+      From, To    : String (1 .. 4);
+      Aircraft_Id : Text;
+      Title       : Text;
+   end record;
+   Presets : constant array (Positive range <>) of Preset :=
+     (("EKCH", "ESDF", new String'("b737"), new String'("Copenhagen - Ronneby, twin-jet airliner")),
+      ("ESGG", "EKCH", new String'("b737"), new String'("Göteborg - Copenhagen, twin-jet airliner")),
+      ("ESMS", "ESSV", new String'("md82"), new String'("Malmö - Visby, rear-engine airliner")),
+      ("EKBI", "ESMS", new String'("md82"), new String'("Billund - Malmö, rear-engine airliner")),
+      ("ESSA", "EKCH", new String'("b747"), new String'("Stockholm Arlanda - Copenhagen, jumbo")),
+      ("ESDF", "EKRN", new String'("gripen"), new String'("Ronneby - Bornholm, delta-canard fighter")),
+      ("EKRK", "ESTA", new String'("c172"), new String'("Roskilde - Ängelholm, Cessna 172")));
+end Atc_Flight;

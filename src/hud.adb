@@ -43,6 +43,7 @@ with Traffic;
 with Activity;
 with Autopilot;
 with Formation;
+with Atc_Flight;
 with Render_Ctx;
 with Geo;
 with Airports; use type Airports.Navaid_Kind;
@@ -1622,20 +1623,22 @@ package body HUD is
       if not Sim.Walking then
          Autopilot_Strip (W);
       end if;
-      if Formation.Active and then not Sim.Shot_Mode then
+      if (Formation.Active or else Atc_Flight.Active) and then not Sim.Shot_Mode then
          declare
+            function Line (K : Positive) return String is
+              (if Formation.Active then Formation.Status (K) else Atc_Flight.Status (K));
             N : Natural := 0;
          begin
-            while Formation.Status (N + 1) /= "" loop
+            while Line (N + 1) /= "" loop
                N := N + 1;
             end loop;
             declare
                Lines : String_Array (1 .. N);
             begin
                for K in Lines'Range loop
-                  Lines (K) := U (Formation.Status (K));
+                  Lines (K) := U (Line (K));
                end loop;
-               Font (14.0, Formation.Good, True);
+               Font (14.0, (if Formation.Active then Formation.Good else Atc_Flight.Good), True);
                Text_Box (16.0, 132.0, Lines, 14.0);
             end;
          end;

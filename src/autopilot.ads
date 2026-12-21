@@ -58,6 +58,9 @@ package Autopilot is
    procedure Disengage (Why : String := "");
 
    procedure Bump_Heading (D : Long_Float);
+   --  a new altitude from outside (ATC, the route): climb or descend to it,
+   --  also out of a vertical speed the other way
+   procedure Set_Target_Altitude (Ft, Current_Ft : Long_Float);
    procedure Bump_Altitude (D : Long_Float);
    procedure Bump_VS (D : Long_Float);
    procedure Bump_Speed (D : Long_Float);
