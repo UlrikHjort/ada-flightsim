@@ -69,6 +69,12 @@ package Formation is
    function Status (Line : Positive) return String;     --  "" past the last line
    function Good return Boolean;                        --  on course, height and speed
 
+   --  flying: the heading to steer along the route (leg course, corrected for
+   --  drift off the line), and whether there is route left for the autopilot to
+   --  follow (until 15 km from Ronneby at the end)
+   function Steer_Heading return Long_Float;
+   function Route_Active return Boolean;
+
    --  messages for the screen, "" if none; cleared when read
    function Take_Message return String;
 end Formation;

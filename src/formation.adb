@@ -32,6 +32,7 @@ with Plane_Model;
 with Render_Ctx;
 with Scenery;
 with Terrain;
+with Voice;
 
 package body Formation is
    use Math3D;
@@ -161,6 +162,42 @@ package body Formation is
    end I;
 
    ------------------------------------------------------------------
+   --  The flight controller: spoken calls (Voice) shown on screen as well
+   ------------------------------------------------------------------
+   Digit : constant array (0 .. 9) of access constant String :=
+     (new String'("zero"), new String'("one"), new String'("two"), new String'("three"), new String'("four"),
+      new String'("five"), new String'("six"), new String'("seven"), new String'("eight"), new String'("niner"));
+
+   function Three (H : Real) return String is       --  "245" (shown)
+      N : constant Natural := (Natural (Real'Rounding (Wrap360 (H) / 5.0)) * 5) mod 360;
+      S : constant String := Natural'Image (N + 1000);
+   begin
+      return S (S'Last - 2 .. S'Last);
+   end Three;
+
+   function Spoken_Heading (H : Real) return String is    --  "two four five" (radio style)
+      S : constant String (1 .. 3) := Three (H);
+   begin
+      return Digit (Character'Pos (S (1)) - 48).all & " " & Digit (Character'Pos (S (2)) - 48).all
+        & " " & Digit (Character'Pos (S (3)) - 48).all;
+   end Spoken_Heading;
+
+   function Km (M : Real) return String is (I (Real'Max (1.0, M / 1000.0)));
+
+   --  show Display on screen and speak Spoken
+   procedure Call (Display, Spoken : String) is
+   begin
+      Msg := To_Unbounded_String (Display);
+      Voice.Say (Spoken);
+   end Call;
+
+   --  controller memory (flying)
+   Said_Cleared, Said_Formed, Said_Landing, Said_Gear : Boolean := False;
+   Info_Band     : Integer := -1;        --  last 20 km band of the distance to the next point
+   Since_Call    : Real := 0.0;          --  seconds since the last correction
+   Off_Hdg_T, Off_Alt_T, Off_Spd_T : Real := 0.0;
+
+   ------------------------------------------------------------------
    --  Slots: (forward, right, down) from the lead in metres.  Seen from
    --  below the tree points the way it flies: the star in front, rows of
    --  2, 3 and 4 behind, stepped down, and the trunk last.  On the runway
@@ -256,6 +293,15 @@ package body Formation is
       Finished := False;
       Arrived := (others => -1.0);
       Target := 2;
+      Said_Cleared := False;
+      Said_Formed := False;
+      Said_Landing := False;
+      Said_Gear := False;
+      Info_Band := -1;
+      Since_Call := 0.0;
+      Off_Hdg_T := 0.0;
+      Off_Alt_T := 0.0;
+      Off_Spd_T := 0.0;
       Lead_Bank := 0.0;
       Lead_Path := 0.0;
       if Watch then
@@ -322,6 +368,27 @@ package body Formation is
    ------------------------------------------------------------------
    --  Flying: the player leads; the route is checked off as it is flown
    ------------------------------------------------------------------
+   --  along the leg from the last point to the next: its course, corrected
+   --  towards the line when off it (up to 45 degrees, 2 km of drift = 45)
+   function Steer_Heading return Long_Float is
+      A : constant Waypoint := WP (Target - 1);
+      B : constant Waypoint := WP (Target);
+      Course : constant Real := Bearing (A, B);
+      N, E : Real;
+   begin
+      Local (A.Lat, A.Lon, Lead_Lat, Lead_Lon, N, E);
+      declare
+         Cr    : constant Real := Course * Deg;
+         Cross : constant Real := -N * Sin (Cr) + E * Cos (Cr);
+      begin
+         return Wrap360 (Course - Clamp (Arctan (Cross / 2_000.0) / Deg, -45.0, 45.0));
+      end;
+   end Steer_Heading;
+
+   function Route_Active return Boolean is
+     (Active and then not Watching and then not Finished
+      and then (Target /= Home or else Geo.Distance (Lead_Lat, Lead_Lon, WP (Home).Lat, WP (Home).Lon) > 15_000.0));
+
    procedure Check_Route (P : Aircraft.State) is
       B : constant Waypoint := WP (Target);
       A : constant Waypoint := WP (Target - 1);
@@ -346,6 +413,7 @@ package body Formation is
                end loop;
                Say ("Julgransflygning complete: back at Ronneby " & HHMM (Now_UTC) & ", on time (2 min) at"
                     & On_Time'Image & " of" & Timed'Image & " timetable points");
+               Voice.Say ("Julgran, welcome home. Taxi to the apron. Thank you for the flight.");
             end;
          end if;
          return;
@@ -360,25 +428,145 @@ package body Formation is
            or else (D < 8_000.0 and then N * Ln + E * Le > Ln * Ln + Le * Le)
          then
             Arrived (Target) := Now_UTC;
-            if B.Planned >= 0.0 then
-               declare
-                  Late : constant Integer := Integer ((Now_UTC - B.Planned) / 60.0);
-               begin
-                  Say ("Over " & To_String (B.Name) & " at " & HHMM (Now_UTC) & " (timetable " & HHMM (B.Planned)
-                       & (if Late = 0 then ", on time)"
-                          elsif Late > 0 then "," & Late'Image & " min late)"
-                          else "," & Integer'Image (-Late) & " min early)"));
-               end;
-            else
-               Say ("Over " & To_String (B.Name) & ", next " & To_String (WP (Target + 1).Name));
-            end if;
             Target := Target + 1;
-            if Target = Home then
-               Say ("Over " & To_String (B.Name) & ": now home to Ronneby and land; the formation lands behind you");
-            end if;
+            Since_Call := 0.0;             --  the call below gives the new heading
+            Info_Band := -1;
+            declare
+               Nx    : constant Waypoint := WP (Target);
+               Steer : constant Real := Bearing (B.Lat, B.Lon, Nx.Lat, Nx.Lon);
+               Dist  : constant Real := Geo.Distance (P.Lat, P.Lon, Nx.Lat, Nx.Lon);
+               Late  : constant Integer := Integer ((Now_UTC - B.Planned) / 60.0);
+               Timing_Shown : constant String :=
+                 (if B.Planned < 0.0 then ""
+                  else " at " & HHMM (Now_UTC) & " (timetable " & HHMM (B.Planned)
+                    & (if Late = 0 then ", on time)" elsif Late > 0 then "," & Late'Image & " min late)"
+                       else "," & Integer'Image (-Late) & " min early)"));
+               Timing_Said : constant String :=
+                 (if B.Planned < 0.0 then ""
+                  elsif Late = 0 then ", on time"
+                  elsif abs Late = 1 then ", one minute " & (if Late > 0 then "late" else "early")
+                  else "," & Integer'Image (abs Late) & " minutes " & (if Late > 0 then "late" else "early"));
+               Next_Name : constant String := (if Target = Home then "Ronneby" else To_String (Nx.Name));
+            begin
+               Call ("Over " & To_String (B.Name) & Timing_Shown & ". Next " & Next_Name & ", heading "
+                     & Three (Steer) & ", " & Km (Dist) & " km",
+                     "Julgran, overhead " & To_String (B.Name) & Timing_Said & ". "
+                     & (if Target = Home then "Return to Ronneby" else "Next " & Next_Name)
+                     & ", heading " & Spoken_Heading (Steer) & ", " & Km (Dist) & " kilometres.");
+            end;
+
          end if;
       end;
    end Check_Route;
+
+   --  Ronneby runway 01/19 (8.7 / 188.7 degrees): the end that suits a heading
+   function Runway_For (Hdg : Real) return String is
+     (if abs Wrap180 (Hdg - 8.7) < 90.0 then "01" else "19");
+   function Spoken_Runway (R : String) return String is
+     (if R = "01" then "zero one" else "one niner");
+
+   --  the controller, every frame while flying: clearances, distances and corrections
+   procedure Controller (P : Aircraft.State; Dt : Real) is
+      B      : constant Waypoint := WP (Target);
+      Dist   : constant Real := Geo.Distance (P.Lat, P.Lon, B.Lat, B.Lon);
+      Steer  : constant Real := Steer_Heading;
+      Name   : constant String := (if Target = Home then "Ronneby" else To_String (B.Name));
+      Alt_P  : constant Real := P.Alt / 0.3048;
+      Turn   : constant Real := Wrap180 (Steer - P.Heading);
+      Side   : constant String := (if Turn < 0.0 then "left" else "right");
+   begin
+      if Finished then
+         return;
+      end if;
+      Since_Call := Since_Call + Dt;
+
+      if P.On_Ground then
+         if not Said_Cleared and then Clock > 4.0 and then Target = 2 then
+            Said_Cleared := True;
+            declare
+               R : constant String := Runway_For (P.Heading);
+            begin
+               Call ("Ronneby tower: runway " & R & ", cleared for take-off. After departure turn " & Side
+                     & " heading " & Three (Steer) & ", climb 1500 ft",
+                     "Julgran, Ronneby tower, runway " & Spoken_Runway (R) & ", cleared for take-off. "
+                     & "After departure, turn " & Side & " heading " & Spoken_Heading (Steer)
+                     & ", climb one thousand five hundred feet.");
+            end;
+         end if;
+         return;
+      end if;
+
+      if not Said_Formed and then Join >= 1.0 then
+         Said_Formed := True;
+         Since_Call := 0.0;
+         Info_Band := Integer (Real'Floor (Dist / 20_000.0));
+         Call ("The tree is formed. " & Name & " " & Km (Dist) & " km, heading " & Three (Steer),
+               "Julgran, the tree is formed. " & Name & ", " & Km (Dist) & " kilometres, heading "
+               & Spoken_Heading (Steer) & ".");
+         return;
+      end if;
+
+      --  home: landing clearance, then only the gear
+      if Target = Home and then Dist < 25_000.0 then
+         if not Said_Landing then
+            Said_Landing := True;
+            declare
+               R : constant String := Runway_For (Bearing (P.Lat, P.Lon, B.Lat, B.Lon));
+            begin
+               Call ("Ronneby tower: runway " & R & ", cleared to land. The formation lands behind you",
+                     "Julgran, Ronneby tower, runway " & Spoken_Runway (R)
+                     & ", cleared to land. The formation lands behind you.");
+            end;
+         elsif not Said_Gear and then Dist < 8_000.0 and then P.AGL < 600.0 and then P.Gear_Pos < 0.5 then
+            Said_Gear := True;
+            Call ("Check gear down", "Julgran, check gear down.");
+         end if;
+         return;
+      end if;
+
+      --  every 20 km: where to and how far
+      declare
+         Band : constant Integer := Integer (Real'Floor (Dist / 20_000.0));
+      begin
+         if Info_Band < 0 then
+            Info_Band := Band;
+         elsif Band < Info_Band then
+            Info_Band := Band;
+            if Dist > 5_000.0 and then Since_Call > 8.0 then
+               Call (Name & " " & Km (Dist) & " km, heading " & Three (Steer),
+                     Name & ", " & Km (Dist) & " kilometres, heading " & Spoken_Heading (Steer) & ".");
+               return;
+            end if;
+         end if;
+      end;
+
+      --  corrections, when off for a while (heading first, then height, then speed)
+      --  no nagging while already turning the right way (pilot or autopilot)
+      Off_Hdg_T := (if abs Turn > 15.0 and then Dist > 3_000.0
+                      and then not (Turn > 0.0 and then P.Roll > 8.0)
+                      and then not (Turn < 0.0 and then P.Roll < -8.0)
+                    then Off_Hdg_T + Dt else 0.0);
+      Off_Alt_T := (if abs (Alt_P - Alt_Ft) > 300.0 and then Join > 0.5 then Off_Alt_T + Dt else 0.0);
+      Off_Spd_T := (if abs (P.IAS_Kt - 300.0) > 40.0 and then Join >= 1.0 then Off_Spd_T + Dt else 0.0);
+      if Off_Hdg_T > 6.0 and then Since_Call > 25.0 then
+         Since_Call := 0.0;
+         Off_Hdg_T := 0.0;
+         Call ("Turn " & Side & " heading " & Three (Steer),
+               "Julgran, turn " & Side & " heading " & Spoken_Heading (Steer) & ".");
+      elsif Off_Alt_T > 8.0 and then Since_Call > 20.0 then
+         Since_Call := 0.0;
+         Off_Alt_T := 0.0;
+         Call ((if Alt_P < Alt_Ft then "Climb" else "Descend") & " to 1500 ft",
+               "Julgran, " & (if Alt_P < Alt_Ft then "climb" else "descend")
+               & " to one thousand five hundred feet.");
+      elsif Off_Spd_T > 10.0 and then Since_Call > 20.0 then
+         Since_Call := 0.0;
+         Off_Spd_T := 0.0;
+         Call ((if P.IAS_Kt < 300.0 then "Increase" else "Reduce") & " speed to 300 kt",
+               "Julgran, " & (if P.IAS_Kt < 300.0 then "increase" else "reduce")
+               & " speed three hundred knots.");
+      end if;
+   end Controller;
 
    procedure Update (Dt : Long_Float; Player : Aircraft.State; Player_Flying : Boolean; UTC_S : Long_Float) is
    begin
@@ -432,6 +620,7 @@ package body Formation is
             Gear_Down := Join < 0.3 and then Player.Gear_Pos > 0.5;
             if Player_Flying then
                Check_Route (Player);
+               Controller (Player, Dt);
             end if;
          end;
       end if;
@@ -579,7 +768,7 @@ package body Formation is
    function Good return Boolean is
      (Active and then not Watching and then not P_Ground and then not Finished
       and then abs (P_Alt_Ft - Alt_Ft) < 200.0 and then abs (P_Kt - 300.0) < 25.0
-      and then abs Wrap180 (Bearing (Lead_Lat, Lead_Lon, WP (Target).Lat, WP (Target).Lon) - P_Hdg) < 15.0);
+      and then abs Wrap180 (Steer_Heading - P_Hdg) < 15.0);
 
    function Status (Line : Positive) return String is
       B : constant Waypoint := WP (Target);
@@ -609,7 +798,7 @@ package body Formation is
             end if;
             return (if Target = Home then "Home: Ronneby " else "Next: " & To_String (B.Name) & " ")
               & I (Geo.Distance (Lead_Lat, Lead_Lon, B.Lat, B.Lon) / 1000.0) & " km, steer "
-              & I (Wrap360 (Bearing (Lead_Lat, Lead_Lon, B.Lat, B.Lon))) & " deg   (yellow lights, orange beacon)";
+              & Three (Steer_Heading) & " deg   (yellow lights, orange beacon; D: autopilot follows)";
          when 3 =>
             if Finished then
                return "";

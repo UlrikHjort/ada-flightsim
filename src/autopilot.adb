@@ -247,6 +247,9 @@ package body Autopilot is
       case Lateral is
          when Heading | Lat_Off =>
             Roll_Cmd := Clamp (1.5 * Wrap180 (Hdg_Bug - S.Heading), -25.0, 25.0);
+         when Route =>
+            Hdg_Bug := Real'Rounding (Route_Hdg) - 360.0 * Real'Floor (Real'Rounding (Route_Hdg) / 360.0);
+            Roll_Cmd := Clamp (1.5 * Wrap180 (Route_Hdg - S.Heading), -25.0, 25.0);
          when Loc =>
             declare
                Course : constant Real := (if Nav.NAV1.Kind = Nav.ILS then Nav.NAV1.Course else Nav.OBS);

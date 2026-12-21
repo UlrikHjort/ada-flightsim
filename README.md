@@ -141,6 +141,19 @@ and the trunk is last.
   the box on the left gives the distance and heading, your height and speed
   against 1500 ft and 300 kt, and when you will reach the next timetable point.
   Passing a town reports your time against the timetable. R starts again.
+* **The flight controller talks you round.** Ronneby tower clears you for
+  take-off and gives the first heading; on the way the controller calls the
+  next town with its distance and heading every 20 km, tells you to turn,
+  climb, descend or change speed when you drift off, reports each town against
+  the timetable, and clears you to land at Ronneby (with a gear check). The
+  calls are spoken in English by [espeak-ng](https://github.com/espeak-ng/espeak-ng)
+  when it is installed (`sudo apt install espeak-ng`) and always shown on
+  screen. F4 repeats the last call; Sound → Flight controller voice turns the
+  voice off.
+* **Let the autopilot fly the route.** A (autopilot), Y (autothrottle: set
+  300 kt with F2/F3) and then D: the autopilot follows the route (RTE in the
+  mode strip), turning at each town. 15 km from Ronneby it hands back to
+  heading hold for you to land; T and D give the ILS.
 * **Watch it** from the beach at Scaniabadet in Malmö (Missions menu). The
   formation comes down the coast from Landskrona and passes about a minute
   after the start.
@@ -239,7 +252,8 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | Backspace | thrust reversers (on the ground) |
 | / | autobrake off / low / medium / max |
 | A, Y | autopilot, autothrottle on / off |
-| D | approach: follow the ILS (localizer, then glide slope) or VOR course |
+| D | approach: follow the ILS (localizer, then glide slope) or VOR course; in a mission first the route |
+| F4 | repeat the flight controller's last call |
 | F5 / F6, F7 / F8 | autopilot heading -/+ 1°, altitude -/+ 100 ft |
 | 9 / 0, F2 / F3 | autopilot vertical speed -/+ 100 fpm, speed -/+ 1 kt |
 | B (hold), P | wheel brakes, parking brake |
@@ -307,6 +321,8 @@ active modes in green and armed modes in white.
 * Autothrottle (Y) holds the selected speed.
 * D arms the approach: the localizer is captured from an intercept heading,
   then the glide slope.
+* In a mission, D first makes the autopilot follow the mission's route (RTE);
+  pressing D again arms the approach.
 * There is no autoland: the autopilot hands over at 100 ft.
 * A firm stick input disconnects the autopilot; moving the throttle disconnects
   the autothrottle.

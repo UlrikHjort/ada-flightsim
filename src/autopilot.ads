@@ -33,7 +33,7 @@ with Aircraft;
 
 package Autopilot is
 
-   type Lateral_Mode is (Lat_Off, Heading, Loc);       --  Loc: ILS localizer or VOR course
+   type Lateral_Mode is (Lat_Off, Heading, Loc, Route);  --  Loc: ILS localizer or VOR course; Route: a mission's route
    type Vertical_Mode is (Vert_Off, Alt_Hold, Vert_Speed, Glide_Slope);
 
    Engaged    : Boolean := False;
@@ -43,6 +43,7 @@ package Autopilot is
    Loc_Armed, GS_Armed : Boolean := False;
 
    Hdg_Bug  : Long_Float := 0.0;     --  deg
+   Route_Hdg : Long_Float := 0.0;    --  Route mode: the heading to steer, set each frame by the mission
    Alt_Sel  : Long_Float := 3000.0;  --  ft
    VS_Sel   : Long_Float := 0.0;     --  fpm
    Spd_Sel  : Long_Float := 250.0;   --  kt IAS

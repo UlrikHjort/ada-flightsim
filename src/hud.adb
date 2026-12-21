@@ -1500,6 +1500,9 @@ package body HUD is
       end if;
       Add ((if AT_Engaged then "A/T " else "SPD ") & I (Spd_Sel), (if AT_Engaged then 2 else 0));
       Add ("HDG " & Pad (Integer (Hdg_Bug) mod 360, 3), (if Engaged and then Lateral = Heading then 2 else 0));
+      if Lateral = Route then
+         Add ("RTE", 2);
+      end if;
       if Lateral = Loc or else Loc_Armed then
          Add ((if Nav."=" (Nav.NAV1.Kind, Nav.ILS) then "LOC" else "NAV"), (if Lateral = Loc then 2 else 1));
       end if;
@@ -1695,7 +1698,8 @@ package body HUD is
             U ("F / Shift+F          flaps down / up"),
             U ("G                    landing gear up / down"),
             U ("Del / Backspace / /  spoilers (off-armed-flight) / reversers / autobrake"),
-            U ("A  Y  D              autopilot / autothrottle / approach (ILS, VOR)"),
+            U ("A  Y  D              autopilot / autothrottle / approach (ILS, VOR); mission: route"),
+            U ("F4                   repeat the flight controller's last call"),
             U ("F5 F6  F7 F8         autopilot heading / altitude"),
             U ("9 0  F2 F3           vertical speed / speed"),
             U ("B                    wheel brakes (hold)"),

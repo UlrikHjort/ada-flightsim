@@ -68,6 +68,7 @@ with Weather;
 with Airports;
 with Joystick;
 with Sound;
+with Voice;
 with Capture;
 with Nav; use type Nav.Station_Kind;
 
@@ -1080,6 +1081,15 @@ package body Menus is
       Pid := GNAT.OS_Lib.Non_Blocking_Spawn ("/usr/bin/xdg-open", Args);
       GNAT.OS_Lib.Free (Args (1));
    end M_Open_Captures;
+   procedure M_Voice (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Voice.Set_Enabled (not Voice.Enabled);
+      Sim.Flash (if not Voice.Enabled then "Flight controller voice off (the calls are still shown)"
+                 elsif Voice.Available then "Flight controller voice on"
+                 else "Flight controller voice on, but espeak-ng is not installed");
+   end M_Voice;
+
    procedure M_Mute (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1326,6 +1336,7 @@ package body Menus is
       M := Add_Menu ("S_ound");
       Item (M, "_Mute on/off   (M)", M_Mute'Access);
       Item (M, "_Volume...   (< >)", M_Volume'Access);
+      Item (M, "Flight controller v_oice on/off   (F4 repeats)", M_Voice'Access);
 
       M := Add_Menu ("_Help");
       Item (M, "_Keys   (H)", M_Help'Access);

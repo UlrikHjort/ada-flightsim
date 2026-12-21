@@ -48,7 +48,8 @@ procedure Ap_Test is
    procedure Show (L : String) is
    begin
       Put (L); P ("t", S.Time); P ("alt", S.Alt / 0.3048); P ("hdg", S.Heading); P ("IAS", S.IAS_Kt);
-      P ("VS", S.VS_Fpm); P ("pitch", S.Pitch, 1); P ("roll", S.Roll, 1); P ("thr", C.Throttle, 2); New_Line;
+      P ("VS", S.VS_Fpm); P ("pitch", S.Pitch, 1); P ("roll", S.Roll, 1); P ("thr", C.Throttle, 2);
+      P ("p", S.Omega.X / Deg, 1); P ("ail", C.Aileron, 2); New_Line;
    end Show;
    procedure Run (Secs : Real) is
       T : Real := 0.0;
@@ -170,6 +171,7 @@ begin
    W.Valid := True;
    Exercise ("Cessna 172", "data/aircraft/c172.acf", 3000.0, 100.0, 0.7, 100.0);
    Exercise ("F-16", "data/aircraft/f16.acf", 10000.0, 350.0, 0.75, 350.0);
+   Exercise ("Gripen C class", "data/aircraft/gripen.acf", 1500.0, 300.0, 0.6, 300.0);
    Exercise ("737-800 class", "data/aircraft/b737.acf", 10000.0, 250.0, 0.5, 250.0);
    Exercise ("MD-82 class", "data/aircraft/md82.acf", 10000.0, 250.0, 0.55, 250.0);
    Exercise ("747-400 class", "data/aircraft/b747.acf", 10000.0, 250.0, 0.5, 250.0);

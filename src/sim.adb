@@ -52,6 +52,7 @@ with Sound;
 with Capture;
 with Traffic;
 with Formation;
+with Voice;
 with Autopilot;
 with Movers;
 with Sea_Life;
@@ -266,6 +267,7 @@ package body Sim is
    procedure Begin_Julgran (Watch : Boolean);
    Form_Dist : Real := 420.0;
    Auto_Log  : Real := 0.0;
+   Auto_Done : Boolean := False;
 
    --  C: cockpit, chase, orbit, and the whole formation when a mission flies one
    procedure Next_View is
@@ -763,7 +765,30 @@ package body Sim is
 
       Wx := Weather.Current;
       Update_Controls (Dt);
-      if Cfg.Auto_Takeoff and then not Loading and then not Walking and then not Paused then
+      if Cfg.Auto_Takeoff and then not Auto_Done and then not Loading and then not Walking and then not Paused
+        and then Plane.Alt / 0.3048 > 1300.0 and then Plane.IAS_Kt > 250.0
+      then
+         --  hand over as a pilot would: A (1500 ft), Y (300 kt), D (route)
+         Auto_Done := True;
+         AP_Toggle;
+         Autopilot.Alt_Sel := 1500.0;
+         AT_Toggle;
+         Autopilot.Spd_Sel := 300.0;
+         AP_Approach;
+      end if;
+      if Cfg.Auto_Takeoff and then Auto_Done and then not Paused then
+         Auto_Log := Auto_Log + Dt;
+         if Auto_Log >= 10.0 then
+            Auto_Log := 0.0;
+            Put_Line ("auto: " & Autopilot.Lateral_Mode'Image (Autopilot.Lateral) & " hdg"
+                      & Integer'Image (Integer (Plane.Heading)) & " steer"
+                      & Integer'Image (Integer (Formation.Steer_Heading)) & " alt"
+                      & Integer'Image (Integer (Plane.Alt / 0.3048)) & " ft IAS"
+                      & Integer'Image (Integer (Plane.IAS_Kt)) & " bank" & Integer'Image (Integer (Plane.Roll))
+                      & "  " & Formation.Status (2));
+         end if;
+      end if;
+      if Cfg.Auto_Takeoff and then not Auto_Done and then not Loading and then not Walking and then not Paused then
          --  hidden, for recordings: take off and climb to 1500 ft at 300 kt, wings level
          declare
             Climb  : constant Boolean := not Plane.On_Ground or else Plane.IAS_Kt > 140.0;
@@ -796,6 +821,19 @@ package body Sim is
          end;
       end if;
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
+         declare
+            use type Autopilot.Lateral_Mode;
+         begin
+            if Autopilot.Lateral = Autopilot.Route then
+               if Formation.Route_Active then
+                  Autopilot.Route_Hdg := Formation.Steer_Heading;
+               else
+                  Autopilot.Lateral := Autopilot.Heading;
+                  Autopilot.Hdg_Bug := Real'Rounding (Plane.Heading) - 360.0 * Real'Floor (Real'Rounding (Plane.Heading) / 360.0);
+                  Flash ("Route flown: Ronneby ahead, the autopilot holds the heading. Land it (T: ILS, D: follow it)");
+               end if;
+            end if;
+         end;
          Autopilot.Update (Plane, Ctl, Pilot_Stick, Dt * Sim_Rate);
       end if;
       if Ctl.Reversers and then Plane.On_Ground and then Plane.GS_Kt < 25.0 then
@@ -1260,8 +1298,20 @@ package body Sim is
    end AT_Toggle;
 
    procedure AP_Approach is
+      use type Autopilot.Lateral_Mode;
    begin
-      AP_Message (Autopilot.Arm_Approach (Plane), "Approach armed: " & Nav.Label (Nav.NAV1));
+      if Formation.Route_Active and then Autopilot.Lateral /= Autopilot.Route then
+         --  a mission: D lets the autopilot fly the route (D again: the ILS or VOR approach)
+         if not Autopilot.Engaged then
+            Flash ("Engage the autopilot first (A)");
+         else
+            Autopilot.Route_Hdg := Formation.Steer_Heading;
+            Autopilot.Lateral := Autopilot.Route;
+            Flash ("Autopilot follows the route (RTE); F5/F6 back to heading");
+         end if;
+      else
+         AP_Message (Autopilot.Arm_Approach (Plane), "Approach armed: " & Nav.Label (Nav.NAV1));
+      end if;
    end AP_Approach;
 
    procedure Key (Keyval : Gdk.Types.Gdk_Key_Type; Pressed : Boolean) is
@@ -1379,6 +1429,13 @@ package body Sim is
             AT_Toggle;
          elsif Is_Char ('d') then
             AP_Approach;
+         elsif K = GDK_F4 then
+            if Voice.Last = "" then
+               Flash ("No call from the flight controller yet");
+            else
+               Voice.Repeat;
+               Flash (Voice.Last);
+            end if;
          elsif K = GDK_F5 then
             Autopilot.Bump_Heading (-1.0);
          elsif K = GDK_F6 then
