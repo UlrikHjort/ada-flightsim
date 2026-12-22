@@ -1117,7 +1117,9 @@ package body Sim is
       end if;
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Failures.Update (Dt * Sim_Rate, Plane);
-         Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name));
+         if not Shot_Mode then                --  recordings are not the pilot's flights
+            Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name));
+         end if;
       end if;
       declare
          M : constant String := Failures.Take_Message;

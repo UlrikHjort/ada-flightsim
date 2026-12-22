@@ -226,6 +226,16 @@ takes any two airports (ICAO codes) and any aircraft.
   allow, and captures the ILS by itself. Take off, set the flaps and gear for
   the approach, and land it from 100 ft.
 
+### The route on the moving map
+
+On a flight with ATC and in the Christmas tree formation, the moving map (N)
+shows the route in magenta: the legs flown dim, the active leg bright, a
+dashed line straight to the next point, and the names of the points. The
+bottom right corner has the next point with its true bearing, distance and
+time at the present speed. The approach comes on the map when the controller
+starts your descent, and a diversion redraws the route. On every flight the
+yellow dots are the track you have flown.
+
 ### Failures and emergencies
 
 Missions → Failure: an engine failure or an engine fire, now or just after

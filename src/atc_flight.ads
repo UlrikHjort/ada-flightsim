@@ -94,6 +94,13 @@ package Atc_Flight is
    function Route_Name return String;
    function Final_Score return Integer;
 
+   --  the route, for the moving map: the points in order, and the next one
+   --  (0: no route)
+   function Map_Points return Natural;
+   procedure Map_Pos (K : Positive; Lat, Lon : out Long_Float);
+   function Map_Ident (K : Positive) return String;
+   function Map_Target return Natural;
+
    function Take_Message return String;
 
    --  ready-made flights for the Missions menu

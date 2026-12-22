@@ -76,5 +76,12 @@ package Formation is
    function Route_Active return Boolean;
 
    --  messages for the screen, "" if none; cleared when read
+   --  the route, for the moving map: the points in order, and the next one
+   --  (0: no route)
+   function Map_Points return Natural;
+   procedure Map_Pos (K : Positive; Lat, Lon : out Long_Float);
+   function Map_Ident (K : Positive) return String;
+   function Map_Target return Natural;
+
    function Take_Message return String;
 end Formation;

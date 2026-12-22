@@ -1642,4 +1642,14 @@ package body Atc_Flight is
      (if Active then To_String (Dep.Ident) & "-" & To_String (Dest.Ident) else "");
    function Final_Score return Integer is (if Active and then Phase = Landed then Score else -1);
 
+   function Map_Points return Natural is (if Active then N_Pts else 0);
+   procedure Map_Pos (K : Positive; Lat, Lon : out Long_Float) is
+   begin
+      Lat := Pts (K).Lat;
+      Lon := Pts (K).Lon;
+   end Map_Pos;
+   function Map_Ident (K : Positive) return String is (To_String (Pts (K).Ident));
+   function Map_Target return Natural is
+     (if Active and then Phase in Ground .. Final and then Target <= N_Pts then Target else 0);
+
 end Atc_Flight;

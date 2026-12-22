@@ -855,7 +855,38 @@ package body HUD is
                   Side, Sim.Map_Range_NM);
    end Moving_Map;
 
-   --  heading-up map in a square box: runways, navaids, NAV1 course, traffic, wind
+   --  the track flown: a point every 300 m (the last 600, about 180 km)
+   Trail_Max : constant := 600;
+   type Trail_Point is record
+      Lat, Lon : Real := 0.0;
+   end record;
+   Trail     : array (0 .. Trail_Max - 1) of Trail_Point;
+   Trail_N, Trail_Head : Natural := 0;     --  points kept; the next slot
+
+   procedure Record_Trail is
+      P : Aircraft.State renames Sim.Plane;
+   begin
+      if P.On_Ground or else P.Crashed then
+         return;                           --  the track stays while standing
+      end if;
+      if Trail_N > 0 then
+         declare
+            L : Trail_Point renames Trail ((Trail_Head + Trail_Max - 1) mod Trail_Max);
+            D : constant Real := Geo.Distance (L.Lat, L.Lon, P.Lat, P.Lon);
+         begin
+            if D > 20_000.0 then
+               Trail_N := 0;               --  moved somewhere else: a new track
+            elsif D < 300.0 then
+               return;
+            end if;
+         end;
+      end if;
+      Trail (Trail_Head) := (P.Lat, P.Lon);
+      Trail_Head := (Trail_Head + 1) mod Trail_Max;
+      Trail_N := Natural'Min (Trail_N + 1, Trail_Max);
+   end Record_Trail;
+
+   --  heading-up map in a square box: runways, navaids, NAV1 course, route, track, traffic, wind
    procedure Map_In_Box (X0, Y0, Side, Rng : Real) is
       Ax    : constant Real := X0 + Side / 2.0;
       Ay    : constant Real := Y0 + Side * 0.68;
@@ -976,6 +1007,88 @@ package body HUD is
             Set_Dash (Cr, (1 .. 0 => 0.0), 0.0);
          end;
       end if;
+      --  the track flown: a dotted trail
+      if Trail_N > 1 then
+         Color (1.0, 0.85, 0.1, 0.55);
+         for K in 0 .. Trail_N - 1 loop
+            declare
+               T : Trail_Point renames Trail ((Trail_Head + Trail_Max - Trail_N + K) mod Trail_Max);
+               X, Y : Real;
+            begin
+               Project (T.Lat, T.Lon, X, Y);
+               if Visible (X, Y) then
+                  Circle (X, Y, 1.4);
+                  Fill (Cr);
+               end if;
+            end;
+         end loop;
+      end if;
+      --  the route of the mission: legs flown dim, the active leg bright, the
+      --  next point named in bold
+      declare
+         Use_Atc : constant Boolean := Atc_Flight.Map_Points > 0;
+         N   : constant Natural := (if Use_Atc then Atc_Flight.Map_Points else Formation.Map_Points);
+         Tgt : constant Natural := (if Use_Atc then Atc_Flight.Map_Target else Formation.Map_Target);
+         procedure Pos (K : Positive; X, Y : out Real) is
+            La, Lo : Real;
+         begin
+            if Use_Atc then
+               Atc_Flight.Map_Pos (K, La, Lo);
+            else
+               Formation.Map_Pos (K, La, Lo);
+            end if;
+            Project (La, Lo, X, Y);
+         end Pos;
+         function Ident (K : Positive) return String is
+           (if Use_Atc then Atc_Flight.Map_Ident (K) else Formation.Map_Ident (K));
+         X1, Y1, X2, Y2 : Real;
+      begin
+         if N >= 2 then
+            for K in 2 .. N loop
+               Pos (K - 1, X1, Y1);
+               Pos (K, X2, Y2);
+               if Tgt /= 0 and then K < Tgt then
+                  Color (0.75, 0.35, 0.8, 0.35);
+                  Width (1.5);
+               elsif K = Tgt then
+                  Color (1.0, 0.3, 1.0, 1.0);
+                  Width (3.0);
+               else
+                  Color (0.9, 0.35, 0.95, 0.8);
+                  Width (2.0);
+               end if;
+               Move (X1, Y1);
+               Line (X2, Y2);
+               Stroke (Cr);
+            end loop;
+            if Tgt /= 0 then                --  straight to the next point
+               Pos (Tgt, X2, Y2);
+               Color (1.0, 0.3, 1.0, 0.6);
+               Width (1.0);
+               Set_Dash (Cr, (1 => 3.0, 2 => 4.0), 0.0);
+               Move (Ax, Ay);
+               Line (X2, Y2);
+               Stroke (Cr);
+               Set_Dash (Cr, (1 .. 0 => 0.0), 0.0);
+            end if;
+            for K in 1 .. N loop
+               Pos (K, X1, Y1);
+               if Visible (X1, Y1) and then Ident (K) /= "PPOS" then
+                  Color (1.0, 0.45, 1.0, (if Tgt /= 0 and then K < Tgt then 0.45 else 1.0));
+                  Width (1.5);
+                  Move (X1, Y1 - 5.0); Line (X1 + 5.0, Y1); Line (X1, Y1 + 5.0); Line (X1 - 5.0, Y1);
+                  Close_Path (Cr);
+                  if K = Tgt then
+                     Fill (Cr);
+                  else
+                     Stroke (Cr);
+                  end if;
+                  Font ((if K = Tgt then 11.0 else 10.0), K = Tgt, True);
+                  Text (X1 + 7.0, Y1 - 4.0, Ident (K));
+               end if;
+            end loop;
+         end if;
+      end;
       --  live traffic (TCAS style: relative altitude in hundreds of feet)
       declare
          procedure Show (T : Traffic.Target_Info; Callsign, Type_Code : String) is
@@ -1026,6 +1139,34 @@ package body HUD is
       Color (0.9, 0.95, 1.0);
       Text (X0 + 8.0, Y0 + 18.0, "TRK " & Pad (Integer (Hdg) mod 360, 3) & "  GS " & I (P.GS_Kt));
       Text (X0 + 8.0, Y0 + Side - 10.0, I (Rng) & " NM");
+      declare
+         Use_Atc : constant Boolean := Atc_Flight.Map_Points > 0;
+         Tgt : constant Natural := (if Use_Atc then Atc_Flight.Map_Target else Formation.Map_Target);
+         La, Lo : Real;
+      begin
+         if Tgt /= 0 then
+            if Use_Atc then
+               Atc_Flight.Map_Pos (Tgt, La, Lo);
+            else
+               Formation.Map_Pos (Tgt, La, Lo);
+            end if;
+            declare
+               D   : constant Real := Geo.Distance (P.Lat, P.Lon, La, Lo);
+               Brg : constant Real := Geo.Bearing (P.Lat, P.Lon, La, Lo);
+               Min : constant Real := D / Real'Max (P.GS_Kt * 0.514_444, 1.0) / 60.0;
+               Id  : constant String := (if Use_Atc then Atc_Flight.Map_Ident (Tgt) else Formation.Map_Ident (Tgt));
+               Txt : constant String := Id & "  " & Pad (Integer (Brg) mod 360, 3) & "  " & I (D / 1852.0) & " nm"
+                 & (if P.GS_Kt > 30.0 then "  " & I (Min) & " min" else "");
+            begin
+               Font (11.0, True, True);
+               Color (0.02, 0.05, 0.08, 0.9);        --  the route may run behind it
+               Rect (X0 + Side - Text_Width (Txt) - 13.0, Y0 + Side - 23.0, Text_Width (Txt) + 11.0, 18.0);
+               Fill (Cr);
+               Color (1.0, 0.45, 1.0);
+               Text (X0 + Side - Text_Width (Txt) - 8.0, Y0 + Side - 10.0, Txt);
+            end;
+         end if;
+      end;
       declare
          Wd : constant Real := (Sim.Wx.Wind_From - Hdg + 180.0) * Deg;   --  arrow: direction the wind blows to
          Wnd_X : constant Real := X0 + Side - 30.0;
@@ -1547,6 +1688,7 @@ package body HUD is
       Wx : Weather.Conditions renames Sim.Wx;
    begin
       HUD.Cr := Cr;
+      Record_Trail;                        --  also while the map is off
 
       --  top-left: location + weather (not in screenshot mode)
       if not Sim.Shot_Mode then

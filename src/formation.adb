@@ -823,4 +823,14 @@ package body Formation is
          when others => return "";
       end case;
    end Status;
+   --  the round, back to Ronneby at the end
+   function Map_Points return Natural is (if Active then Route'Length + 1 else 0);
+   procedure Map_Pos (K : Positive; Lat, Lon : out Long_Float) is
+   begin
+      Lat := WP (K).Lat;
+      Lon := WP (K).Lon;
+   end Map_Pos;
+   function Map_Ident (K : Positive) return String is (To_String (WP (K).Name));
+   function Map_Target return Natural is (if Active and then not Watching then Target else 0);
+
 end Formation;
