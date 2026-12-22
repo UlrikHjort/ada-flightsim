@@ -40,22 +40,87 @@ package body Sky is
       return Real (Clock - Epoch) + Offset_Hours * 3600.0;
    end Now_J2000;
 
-   function Sun_ENU (Lat, Lon : Real; Seconds_J2000 : Real) return Vec3 is
-      D    : constant Real := Seconds_J2000 / 86_400.0;
-      G    : constant Real := (357.529 + 0.985_600_28 * D) * Deg;
-      Q    : constant Real := 280.459 + 0.985_647_36 * D;
-      L    : constant Real := (Q + 1.915 * Sin (G) + 0.020 * Sin (2.0 * G)) * Deg;
+   --  ecliptic longitude and latitude (deg) to local east-north-up, D days since J2000
+   function Ecliptic_ENU (Lam, Bet, Lat, Lon, D : Real) return Vec3 is
       E    : constant Real := (23.439 - 0.000_000_36 * D) * Deg;
-      RA   : constant Real := Arctan (Cos (E) * Sin (L), Cos (L));
-      Dec  : constant Real := Arcsin (Sin (E) * Sin (L));
+      L    : constant Real := Lam * Deg;
+      B    : constant Real := Bet * Deg;
+      --  equatorial unit vector
+      X    : constant Real := Cos (B) * Cos (L);
+      Y    : constant Real := Cos (E) * Cos (B) * Sin (L) - Sin (E) * Sin (B);
+      Z    : constant Real := Sin (E) * Cos (B) * Sin (L) + Cos (E) * Sin (B);
       GMST : constant Real := 18.697_374_558 + 24.065_709_824_419_08 * D;   --  hours
-      HA   : constant Real := (GMST * 15.0 + Lon) * Deg - RA;
+      Th   : constant Real := (GMST * 15.0 + Lon) * Deg;
       Phi  : constant Real := Lat * Deg;
-      Alt  : constant Real := Arcsin (Sin (Phi) * Sin (Dec) + Cos (Phi) * Cos (Dec) * Cos (HA));
-      Az   : constant Real := Arctan (-Sin (HA), Tan (Dec) * Cos (Phi) - Sin (Phi) * Cos (HA));
+      Xh   : constant Real := X * Cos (Th) + Y * Sin (Th);        --  towards the local meridian
+      Ye   : constant Real := Y * Cos (Th) - X * Sin (Th);        --  east
    begin
-      return (Cos (Alt) * Sin (Az), Cos (Alt) * Cos (Az), Sin (Alt));
+      return (Ye, Z * Cos (Phi) - Xh * Sin (Phi), Z * Sin (Phi) + Xh * Cos (Phi));
+   end Ecliptic_ENU;
+
+   function Sun_Lambda (D : Real) return Real is
+      G : constant Real := (357.529 + 0.985_600_28 * D) * Deg;
+   begin
+      return 280.459 + 0.985_647_36 * D + 1.915 * Sin (G) + 0.020 * Sin (2.0 * G);
+   end Sun_Lambda;
+
+   function Sun_ENU (Lat, Lon : Real; Seconds_J2000 : Real) return Vec3 is
+      D : constant Real := Seconds_J2000 / 86_400.0;
+   begin
+      return Ecliptic_ENU (Sun_Lambda (D), 0.0, Lat, Lon, D);
    end Sun_ENU;
+
+   --  low-precision series of the Astronomical Almanac (about 0.3 deg)
+   procedure Moon_Ecliptic (D : Real; Lam, Bet : out Real) is
+      T : constant Real := D / 36_525.0;
+      function S (A, B : Real) return Real is (Sin ((A + B * T) * Deg));
+   begin
+      Lam := 218.32 + 481_267.881 * T + 6.29 * S (135.0, 477_198.87) - 1.27 * S (259.3, -413_335.36)
+        + 0.66 * S (235.7, 890_534.22) + 0.21 * S (269.9, 954_397.74)
+        - 0.19 * S (357.5, 35_999.05) - 0.11 * S (186.5, 966_404.03);
+      Bet := 5.13 * S (93.3, 483_202.02) + 0.28 * S (228.2, 960_400.89)
+        - 0.28 * S (318.3, 6_003.15) - 0.17 * S (217.6, -407_332.21);
+   end Moon_Ecliptic;
+
+   function Moon_ENU (Lat, Lon : Real; Seconds_J2000 : Real) return Vec3 is
+      D : constant Real := Seconds_J2000 / 86_400.0;
+      Lam, Bet : Real;
+      V : Vec3;
+   begin
+      Moon_Ecliptic (D, Lam, Bet);
+      V := Ecliptic_ENU (Lam, Bet, Lat, Lon, D);
+      --  seen from the surface, not the centre of the Earth: up to 1 deg lower
+      return Normalize (V - Vec3'(0.0, 0.0, 1.0 / 60.27));
+   end Moon_ENU;
+
+   function Moon_Lit (Seconds_J2000 : Real) return Real is
+      D : constant Real := Seconds_J2000 / 86_400.0;
+      Lam, Bet : Real;
+   begin
+      Moon_Ecliptic (D, Lam, Bet);
+      return 0.5 * (1.0 - Cos (Bet * Deg) * Cos ((Lam - Sun_Lambda (D)) * Deg));
+   end Moon_Lit;
+
+   function Nearest (Part : Day_Part; Lat, Lon : Real; Seconds_J2000 : Real) return Real is
+      H0   : constant Real := Sin (-0.833 * Deg);
+      Best : Real := Seconds_J2000;
+      V, Prev, Best_V : Real;
+      T0   : constant Real := Seconds_J2000 - 43_200.0;
+   begin
+      Prev := Sun_ENU (Lat, Lon, T0).Z;
+      Best_V := (if Part = Midnight then Real'Last else Real'First);
+      for K in 1 .. 24 * 60 loop
+         V := Sun_ENU (Lat, Lon, T0 + Real (K) * 60.0).Z;
+         if (Part = Sunset and then Prev > H0 and then V <= H0)
+           or else (Part = Noon and then V > Best_V) or else (Part = Midnight and then V < Best_V)
+         then
+            Best := T0 + Real (K) * 60.0;
+            Best_V := V;
+         end if;
+         Prev := V;
+      end loop;
+      return Best;
+   end Nearest;
 
    function Smooth (E0, E1, X : Real) return Real is
       T : constant Real := Clamp ((X - E0) / (E1 - E0), 0.0, 1.0);
@@ -208,7 +273,10 @@ package body Sky is
       return Inside;
    end In_Cloud;
 
-   procedure Set_Lighting (W : Weather.Conditions; Sun : Vec3; Cam_Lat, Cam_Lon, Cam_Alt : Real) is
+   True_Sun, Moon_Dir : Vec3 := (0.0, 0.0, 1.0);    --  for the moon's disc
+   Moon_Seen : Real := 0.0;
+
+   procedure Set_Lighting (W : Weather.Conditions; Sun, Moon : Vec3; Cam_Lat, Cam_Lon, Cam_Alt : Real) is
       H     : constant Real := Arcsin (Clamp (Sun.Z, -1.0, 1.0)) / Deg;
       Day   : constant Real := Smooth (-8.0, 8.0, H);
       Low   : constant Real := Smooth (0.0, 25.0, H);
@@ -216,11 +284,24 @@ package body Sky is
       Dusk  : constant Real := Smooth (-8.0, 0.0, H) * (1.0 - Smooth (2.0, 12.0, H));
       Grey  : constant Vec3 := (0.62, 0.64, 0.67);
       Vis   : constant Real := (if W.Visibility_M >= 9999.0 then 40_000.0 else Real'Max (W.Visibility_M, 150.0));
+      --  moonlight: by the lit part of the disc (a half moon gives far less
+      --  than half of a full moon's light), its height and the cloud
+      Lit   : constant Real := 0.5 * (1.0 - Dot (Sun, Moon));
+      Shine : constant Real := Lit ** 2 * Smooth (-0.01, 0.35, Moon.Z) * (1.0 - Smooth (-13.0, -8.0, H))
+        * (1.0 - Ovc);
    begin
       Night := 1.0 - Day;
+      True_Sun := Sun;
+      Moon_Dir := Moon;
+      Moon_Seen := (1.0 - Ovc) * (0.25 + 0.75 * Night) * Smooth (-0.01, 0.04, Moon.Z);
       Frame.Sun_Dir := Sun;
       Frame.Sun_Color := Mix ((1.0, 0.55, 0.3), (1.0, 0.96, 0.9), Low) * (Day * (1.0 - 0.75 * Ovc) * 1.05);
-      Frame.Ambient := Mix ((0.035, 0.04, 0.07), (0.36, 0.40, 0.48), Day) * (1.0 - 0.15 * Ovc);
+      if H < -8.0 then                     --  no sunlight left: the moon is the light
+         Frame.Sun_Dir := Moon;
+         Frame.Sun_Color := Vec3'(0.62, 0.72, 0.95) * (0.17 * Shine);
+      end if;
+      Frame.Ambient := Mix ((0.035, 0.04, 0.07), (0.36, 0.40, 0.48), Day) * (1.0 - 0.15 * Ovc)
+        + Vec3'(0.6, 0.7, 1.0) * (0.03 * Shine);
       Frame.Sky_Zenith := Mix (Mix ((0.008, 0.012, 0.035), (0.20, 0.40, 0.78), Day), Grey * (0.15 + 0.85 * Day), Ovc);
       Frame.Fog_Color := Mix (Mix ((0.03, 0.035, 0.055), (0.68, 0.76, 0.86), Day), Grey * (0.12 + 0.85 * Day), Ovc);
       Frame.Fog_Color := Mix (Frame.Fog_Color, (0.85, 0.5, 0.35), Dusk * 0.45 * (1.0 - Ovc));
@@ -238,6 +319,7 @@ package body Sky is
             Frame.Fog_Color := Mix (Frame.Fog_Color, Murk, Inside);
             Frame.Sky_Zenith := Mix (Frame.Sky_Zenith, Murk, Inside);
             Frame.Sun_Color := Frame.Sun_Color * (1.0 - 0.8 * Inside);
+            Moon_Seen := Moon_Seen * (1.0 - Inside);
          end if;
       end;
    end Set_Lighting;
@@ -253,17 +335,27 @@ package body Sky is
 
    Sky_FS : constant String :=
      "uniform mat4 u_inv_eye; uniform vec2 u_tan; uniform vec3 u_sun; uniform vec3 u_zenith;" &
-     " uniform vec3 u_horizon; uniform vec3 u_sun_color; uniform float u_night;" & ASCII.LF &
+     " uniform vec3 u_horizon; uniform vec3 u_sun_color; uniform float u_night;" &
+     " uniform vec3 u_moon; uniform vec3 u_true_sun; uniform float u_moon_seen;" & ASCII.LF &
      "in vec2 v_ndc; out vec4 frag;" & ASCII.LF &
      "float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }" & ASCII.LF &
      "void main() { vec3 d = normalize(mat3(u_inv_eye) * vec3(v_ndc * u_tan, -1.0));" &
      " float e = max(d.z, 0.0);" &
      " vec3 c = mix(u_horizon, u_zenith, pow(e, 0.45));" &
      " float s = max(dot(d, u_sun), 0.0);" &
-     " c += u_sun_color * (pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.25);" &
+     --  the sun with its glow; by night the light is the moon's, with a faint halo
+     " c += u_sun_color * (u_true_sun.z < -0.139 ? pow(s, 3000.0) * 0.8 + pow(s, 40.0) * 0.25" &
+     "                                           : pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.25);" &
      " if (d.z < 0.0) c = u_horizon;" &
      " if (u_night > 0.5 && d.z > 0.0) { vec3 q = floor(d * 400.0); float h = hash(q);" &
      "   if (h > 0.9985) c += vec3(0.8) * (h - 0.9985) / 0.0015 * (u_night - 0.5) * 2.0 * e; }" &
+     --  the moon, a little larger than life (0.4 deg radius), lit by the sun from where it is: the phase
+     " if (u_moon_seen > 0.0 && d.z > 0.0 && dot(d, u_moon) > 0.9) {" &
+     "   vec3 o = (d - u_moon * dot(d, u_moon)) / 0.007; float r2 = dot(o, o);" &
+     "   if (r2 < 1.0) { vec3 n = o - u_moon * sqrt(1.0 - r2);" &
+     "     float lit = smoothstep(-0.05, 0.20, dot(n, u_true_sun));" &
+     "     float maria = 0.80 + 0.20 * sin(o.x * 5.0 + 1.3) * sin(o.z * 4.0 + o.y * 3.0);" &
+     "     c += vec3(1.0, 0.97, 0.88) * (0.02 + lit * maria) * u_moon_seen * smoothstep(1.0, 0.85, r2); } }" &
      " frag = vec4(c, 1.0); }";
 
    Cloud_VS : constant String :=
@@ -323,6 +415,9 @@ package body Sky is
       Set3 (Sky_Prog, "u_horizon", Frame.Fog_Color);
       Set3 (Sky_Prog, "u_sun_color", Frame.Sun_Color);
       Shaders.Set (Sky_Prog, "u_night", Float (Night));
+      Set3 (Sky_Prog, "u_moon", Moon_Dir);
+      Set3 (Sky_Prog, "u_true_sun", True_Sun);
+      Shaders.Set (Sky_Prog, "u_moon_seen", Float (Moon_Seen));
       Depth_Mask (GL_FALSE);
       Bind_Vertex_Array (Empty_VAO);
       Draw_Arrays (GL_TRIANGLES, 0, 3);

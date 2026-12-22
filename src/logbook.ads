@@ -27,14 +27,15 @@
 --  the crash), is written as a line to ~/.config/ada-flightsim/logbook.csv:
 --  date, aircraft, from, to, time in the air, distance, highest altitude,
 --  landings, the sink rate of the last touchdown, the result and notes (a
---  flight with ATC and its score, a failure, the Christmas formation).
+--  flight with ATC and its score, a night landing, a failure, the Christmas formation).
 --  Report gives the list and the totals for the Logbook window.
 with Aircraft;
 
 package Logbook is
 
    --  each frame while flying (not paused, not walking); Dt in sim seconds
-   procedure Update (Dt : Long_Float; P : Aircraft.State; Aircraft_Name : String);
+   procedure Update (Dt : Long_Float; P : Aircraft.State; Aircraft_Name : String;
+                     Night : Boolean := False);
 
    --  the flight ends without a landing (reset, another airport, another
    --  aircraft): written as "not finished" if it was in the air a minute

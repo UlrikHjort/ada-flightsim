@@ -883,7 +883,7 @@ package body Vector_Tiles is
      "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }" & ASCII.LF &
      "void main() { vec3 n = normalize(v_normal);" &
      " vec3 base = vec3(floor(v_col / 65536.0), mod(floor(v_col / 256.0), 256.0), mod(v_col, 256.0)) / 255.0;" &
-     " vec3 c = base * (u_ambient + u_sun_color * max(dot(n, u_sun), 0.0) * 0.9);" &
+     " vec3 c = base * (u_ambient + land_light(v_world) + u_sun_color * max(dot(n, u_sun), 0.0) * 0.9);" &
      " if (v_uv.x > -0.5 && v_uv.y > 2.2) {" &              --  walls: window grid
      "   vec2 cell = vec2(v_uv.x / 3.3, (v_uv.y - 0.4) / 3.1); vec2 f = fract(cell);" &
      "   float win = step(0.22, f.x) * step(f.x, 0.78) * step(0.30, f.y) * step(f.y, 0.80);" &
@@ -923,7 +923,7 @@ package body Vector_Tiles is
      "uniform vec3 u_sun; uniform vec3 u_sun_color; uniform vec3 u_ambient;" & ASCII.LF &
      "in vec3 v_world; in vec3 v_normal; in vec3 v_color; out vec4 frag;" & ASCII.LF &
      "void main() { vec3 n = normalize(v_normal); float d = max(dot(n, u_sun), 0.0) * 0.8 + 0.2;" &
-     " vec3 c = v_color * (u_ambient + u_sun_color * d);" &
+     " vec3 c = v_color * (u_ambient + land_light(v_world) + u_sun_color * d);" &
      " frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
 
    type Batch_Pair is array (1 .. 2) of Tree_Batch;
@@ -1168,6 +1168,7 @@ package body Vector_Tiles is
       Shaders.Set (Prog, "u_ambient", Float (F.Ambient.X), Float (F.Ambient.Y), Float (F.Ambient.Z));
       Shaders.Set (Prog, "u_fog_color", Float (F.Fog_Color.X), Float (F.Fog_Color.Y), Float (F.Fog_Color.Z));
       Shaders.Set (Prog, "u_fog_dist", Float (F.Fog_Dist));
+      Shaders.Set_Landing_Light (Prog);
    end Set_Common;
 
    function Model_Of (T : Tile) return Mat4 is (Render_Ctx.Model (T.Center, Transpose (T.To_ENU)));

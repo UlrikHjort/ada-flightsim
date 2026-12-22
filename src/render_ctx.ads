@@ -51,6 +51,12 @@ package Render_Ctx is
       Cloud_E, Cloud_N : Real := 0.0;     --  cloud noise offset
       Cloud_Z     : Real := 0.0;          --  height of the layer's middle above the camera
       Cloud_Cover : Real := 0.0;
+      --  the player's landing light: a cone from Land_Pos (camera ENU) along
+      --  Land_Dir, full to Land_Range metres, then fading; Land_Level 0 = off
+      Land_Pos    : Vec3 := Zero3;
+      Land_Dir    : Vec3 := (1.0, 0.0, 0.0);
+      Land_Range  : Real := 100.0;
+      Land_Level  : Real := 0.0;
    end record;
 
    Frame : Frame_State;

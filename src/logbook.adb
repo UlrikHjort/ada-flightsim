@@ -59,6 +59,7 @@ package body Logbook is
    Atc_Route : Unbounded_String;
    Failure : Failures.Kind := Failures.None;
    Julgran : Boolean := False;
+   Night_Landing : Boolean := False;    --  the last touchdown was in the dark
 
    function Path return String is
    begin
@@ -150,6 +151,9 @@ package body Logbook is
          when Failures.Engine_Fire => Note ("engine fire");
          when Failures.Hydraulics => Note ("hydraulic failure");
       end case;
+      if Night_Landing then
+         Note ("night landing");
+      end if;
       if Landings > 1 then
          Note (Img (Real (Landings - 1)) & " touch-and-go");
       end if;
@@ -179,7 +183,8 @@ package body Logbook is
          end if;
    end Write;
 
-   procedure Update (Dt : Long_Float; P : Aircraft.State; Aircraft_Name : String) is
+   procedure Update (Dt : Long_Float; P : Aircraft.State; Aircraft_Name : String;
+                     Night : Boolean := False) is
    begin
       Now_Lat := P.Lat;
       Now_Lon := P.Lon;
@@ -200,6 +205,7 @@ package body Logbook is
                   Dist_M := 0.0;
                   Max_Ft := P.Alt / 0.3048;
                   Landings := 0;
+                  Night_Landing := False;
                   Craft := To_Unbounded_String (Aircraft_Name);
                   Atc_Route := To_Unbounded_String (Atc_Flight.Route_Name);
                   Failure := Failures.None;
@@ -223,6 +229,7 @@ package body Logbook is
             if P.On_Ground and then not Was_Ground then
                Landings := Landings + 1;
                Last_Fpm := -Prev_VS;
+               Night_Landing := Night;
             end if;
             if P.On_Ground and then P.GS_Kt < 30.0 then
                St := Stopping;

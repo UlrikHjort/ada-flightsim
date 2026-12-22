@@ -51,6 +51,7 @@ with Airports; use type Airports.Navaid_Kind;
 with Sound;
 with Capture;
 with Failures;
+with Sky;
 
 package body HUD is
 
@@ -634,6 +635,11 @@ package body HUD is
          Text (Bx + R * 1.35, By + R * 1.2, "AGL" & I (Sim.Plane.AGL / 0.3048) & "ft");
          Text (Bx + R * 1.35, By + R * 1.45, "GS " & I (Sim.Plane.GS_Kt) & "kt");
       end;
+      if Sky.Night > 0.0 then               --  at night the gauges are lit dim and red
+         Color (0.13, 0.015, 0.0, 0.50 * Sky.Night);
+         Rect (0.0, Top, W, Ph);
+         Fill (Cr);
+      end if;
    end Panel;
 
 
@@ -1889,6 +1895,7 @@ package body HUD is
             U ("S / F12              screenshot  (captures/)"),
             U ("F9                   start / stop video recording (MP4 with sound)"),
             U ("F11                  engine fire extinguisher"),
+            U ("Ctrl+L               landing light on / off"),
             U ("M                    mute sound"),
             U ("< / >                volume down / up"),
             U ("[ ]                  time of day -1h / +1h"),

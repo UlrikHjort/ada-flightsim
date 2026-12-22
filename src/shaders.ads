@@ -53,7 +53,14 @@ package Shaders is
      "uniform vec3 u_fog_color; uniform float u_fog_dist;" & ASCII.LF &
      "vec3 apply_fog(vec3 c, float d) {" & ASCII.LF &
      "  float f = 1.0 - exp(-pow(d / u_fog_dist, 1.6) * 3.0);" & ASCII.LF &
-     "  return mix(c, u_fog_color, clamp(f, 0.0, 1.0)); }" & ASCII.LF;
+     "  return mix(c, u_fog_color, clamp(f, 0.0, 1.0)); }" & ASCII.LF &
+     --  the player's landing light on a surface point (camera-relative): add it to u_ambient
+     "uniform vec3 u_land_pos; uniform vec3 u_land_dir; uniform float u_land_range; uniform float u_land_level;" &
+     ASCII.LF &
+     "vec3 land_light(vec3 w) { if (u_land_level <= 0.0) return vec3(0.0);" &
+     " vec3 v = w - u_land_pos; float d = max(length(v), 0.1);" &
+     " float spot = smoothstep(0.940, 0.992, dot(v, u_land_dir) / d); float r = u_land_range / d;" &
+     " return vec3(1.0, 0.95, 0.84) * (u_land_level * spot * min(r * r, 1.0)); }" & ASCII.LF;
 
    --  Cloud noise shared by the cloud layers and the water reflections: integer hash
    --  (identical to Sky.H01 on the CPU), value noise and 5-octave fbm.
@@ -102,6 +109,8 @@ package Shaders is
      " vec3 deep = vec3(0.015, 0.06, 0.08) * (u_ambient * 1.5 + u_sun_color * max(u_sun.z, 0.0));" &
      " float spec = pow(max(dot(r, u_sun), 0.0), 120.0) * 0.9 * step(0.0, u_sun.z);" &
      " return mix(deep, sky, fres) + u_sun_color * spec; }" & ASCII.LF;
+   --  the landing light uniforms from Render_Ctx.Frame
+   procedure Set_Landing_Light (Program : GLuint);
    --  u_zenith, u_time and the cloud reflection uniforms from Render_Ctx.Frame
    procedure Set_Water_Uniforms (Program : GLuint);
 end Shaders;

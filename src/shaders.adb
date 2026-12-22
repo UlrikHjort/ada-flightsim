@@ -141,6 +141,15 @@ package body Shaders is
    begin
       Uniform_1i (Loc (Program, Name), GLint (V));
    end Set_Int;
+   procedure Set_Landing_Light (Program : GLuint) is
+      F : Render_Ctx.Frame_State renames Render_Ctx.Frame;
+   begin
+      Set (Program, "u_land_pos", Float (F.Land_Pos.X), Float (F.Land_Pos.Y), Float (F.Land_Pos.Z));
+      Set (Program, "u_land_dir", Float (F.Land_Dir.X), Float (F.Land_Dir.Y), Float (F.Land_Dir.Z));
+      Set (Program, "u_land_range", Float (F.Land_Range));
+      Set (Program, "u_land_level", Float (F.Land_Level));
+   end Set_Landing_Light;
+
    procedure Set_Water_Uniforms (Program : GLuint) is
       F : Render_Ctx.Frame_State renames Render_Ctx.Frame;
    begin

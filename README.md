@@ -236,6 +236,20 @@ time at the present speed. The approach comes on the map when the controller
 starts your descent, and a diversion redraws the route. On every flight the
 yellow dots are the track you have flown.
 
+### Night flights
+
+Missions → Plan a flight with ATC has a time of day: as the clock is, day,
+sunset (into the night) or night. The clock is moved to the nearest one at
+the departure airport; "Use real time" in the menu sets it back to now.
+
+* **Landing light**: Ctrl+L (or the View menu) turns it on and off. It lights
+  the runway, the ground, buildings and trees ahead of the nose.
+* **The moon** stands where it really is, with its real phase. A high full
+  moon lights the ground and glitters on the sea; at new moon or under an
+  overcast it is dark.
+* **The gauges** of the six-pack panel are lit dim and red in the dark.
+* **The logbook** notes a night landing.
+
 ### Failures and emergencies
 
 Missions → Failure: an engine failure or an engine fire, now or just after
@@ -263,7 +277,7 @@ A failure comes back after R (reset); Missions → Failures: none clears it.
 Every flight is written down by itself, from take-off to the full stop (or
 the crash): date, aircraft, from and to (the airport, or the position), time
 in the air, distance, highest altitude, landings, the sink rate at
-touchdown, and notes (a flight with ATC and its score, a failure, the
+touchdown, and notes (a flight with ATC and its score, a night landing, a failure, the
 Christmas tree formation). A flight cut short by a reset, another airport or
 another aircraft is kept as "not finished" if it was in the air for more
 than a minute. Missions → Logbook... shows the totals, the hours per
@@ -373,6 +387,7 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | S or F12 | screenshot (PNG in `captures/`) |
 | F9 | start / stop video recording (MP4 with sound) |
 | F11 | engine fire extinguisher |
+| Ctrl+L | landing light on / off |
 | M | mute |
 | < / > | volume down / up (Sound → Volume... also sets the engine sound against the radio) |
 | [ ] | time of day -1 h / +1 h |
@@ -546,7 +561,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.

@@ -335,14 +335,14 @@ package body Plane_Model is
          begin
             Traffic_Models.Draw (K, Pos, Body_To_ECEF, (0.20, 0.26, 0.38), S.Gear_Pos > 0.5, 0.0);
             Scenery.Begin_Lights (Render_Ctx.Model (Pos, Body_To_ECEF));
-            Traffic_Models.Draw_Lights (K, Pos, Body_To_ECEF, 0.0, S.AGL < 3_000.0, not S.On_Ground);
+            Traffic_Models.Draw_Lights (K, Pos, Body_To_ECEF, 0.0, Render_Ctx.Frame.Land_Level > 0.0, not S.On_Ground);
             Scenery.End_Lights;
          end;
       elsif To_String (Aircraft.Current.Shape) = "heli" then
          --  the helicopter model shared with the live traffic, in a red and white scheme
          Traffic_Models.Draw (Traffic_Models.Helicopter, Pos, Body_To_ECEF, (0.72, 0.10, 0.08), True, Prop_Angle);
          Scenery.Begin_Lights (Render_Ctx.Model (Pos, Body_To_ECEF));
-         Traffic_Models.Draw_Lights (Traffic_Models.Helicopter, Pos, Body_To_ECEF, 0.0, S.AGL < 150.0, True);
+         Traffic_Models.Draw_Lights (Traffic_Models.Helicopter, Pos, Body_To_ECEF, 0.0, Render_Ctx.Frame.Land_Level > 0.0, True);
          Scenery.End_Lights;
       else
          Draw_Fixed_Wing (Pos, Body_To_ECEF, S, Prop_Angle);

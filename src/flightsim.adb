@@ -135,6 +135,14 @@ procedure Flightsim is
          Gtk.Main.Main_Quit;
          return True;
       end if;
+      --  Ctrl+L: the landing light
+      if (Event.State and Gdk.Types.Control_Mask) /= 0
+        and then (Event.Keyval = Gdk.Types.Gdk_Key_Type (Character'Pos ('l'))
+                  or else Event.Keyval = Gdk.Types.Gdk_Key_Type (Character'Pos ('L')))
+      then
+         Sim.Toggle_Landing_Light;
+         return True;
+      end if;
       --  Ctrl+W: get out and walk (not in the menus)
       if (Event.State and Gdk.Types.Control_Mask) /= 0
         and then (Event.Keyval = Character'Pos ('w') or Event.Keyval = Character'Pos ('W'))

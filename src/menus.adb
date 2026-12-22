@@ -1027,7 +1027,7 @@ package body Menus is
    --  plan a flight: from, to and the aircraft
    Fl_From, Fl_To : Gtk_Entry;
    Fl_Info        : Gtk_Label;
-   Fl_Air, Fl_Wx  : Gtk_Combo_Box_Text;
+   Fl_Air, Fl_Wx, Fl_Part : Gtk_Combo_Box_Text;
    Fl_Ids         : array (1 .. 32) of Ada.Strings.Unbounded.Unbounded_String;
 
    procedure Fl_Update (E : access Gtk_Entry_Record'Class) is
@@ -1103,10 +1103,18 @@ package body Menus is
       Fl_Wx.Append_Text ("Fog at the destination: below minimums, divert");
       Fl_Wx.Set_Active (0);
       G.Attach (Fl_Wx, 1, 3, 3, 1);
+      G.Attach (Label ("Time of day"), 0, 4);
+      Gtk_New (Fl_Part);
+      Fl_Part.Append_Text ("As the clock is");
+      Fl_Part.Append_Text ("Day");
+      Fl_Part.Append_Text ("Sunset, into the night");
+      Fl_Part.Append_Text ("Night");
+      Fl_Part.Set_Active (0);
+      G.Attach (Fl_Part, 1, 4, 3, 1);
       G.Attach (Label ("<small>The controller gives the clearance, the climb, the route over VORs, the descent"
                        & ASCII.LF & "and radar vectors to the ILS (Enter in a field shows the airport); F4 repeats a call. With the autopilot on (A, Y),"
                        & ASCII.LF & "D lets it fly the route, the altitudes and the speeds.</small>", True),
-                0, 4, 4, 1);
+                0, 5, 4, 1);
       Fl_Update (Fl_From);
       W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
       W := D.Add_Button ("Fly", Gtk_Response_OK);
@@ -1118,7 +1126,8 @@ package body Menus is
               (Ada.Characters.Handling.To_Upper (Trim (Fl_From.Get_Text, Ada.Strings.Both)),
                Ada.Characters.Handling.To_Upper (Trim (Fl_To.Get_Text, Ada.Strings.Both)),
                To_String (Fl_Ids (Integer (Fl_Air.Get_Active) + 1)),
-               Natural (Integer'Max (0, Integer (Fl_Wx.Get_Active))));
+               Natural (Integer'Max (0, Integer (Fl_Wx.Get_Active))),
+               Natural (Integer'Max (0, Integer (Fl_Part.Get_Active))));
          begin
             if Err /= "" then
                Message (Err);
@@ -1176,6 +1185,12 @@ package body Menus is
       R := Run_Paused (D);
       D.Destroy;
    end M_Logbook;
+
+   procedure M_Landing_Light (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.Toggle_Landing_Light;
+   end M_Landing_Light;
 
    procedure M_End_Mission (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
@@ -1541,6 +1556,7 @@ package body Menus is
       Separator (M);
       Item (M, "Instrument _panel on/off   (V)", M_Panel'Access);
       Item (M, "_TAF on/off   (W)", M_Taf'Access);
+      Item (M, "_Landing light on/off   (Ctrl+L)", M_Landing_Light'Access);
 
       M := Add_Menu ("_Navigation");
       Item (M, "_Radios (NAV1, ADF)...", M_Radios'Access);

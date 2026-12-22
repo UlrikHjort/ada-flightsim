@@ -32,11 +32,21 @@ package Sky is
    --  Sun direction in local ENU for a UTC instant (seconds since J2000 epoch)
    function Sun_ENU (Lat, Lon : Real; Seconds_J2000 : Real) return Vec3;
 
+   --  The moon: direction (seen from the surface) and the lit part of its disc, 0 new .. 1 full
+   function Moon_ENU (Lat, Lon : Real; Seconds_J2000 : Real) return Vec3;
+   function Moon_Lit (Seconds_J2000 : Real) return Real;
+
+   --  Noon, sunset or the middle of the night nearest to an instant (within
+   --  12 hours of it); the instant itself where the sun does not set
+   type Day_Part is (Noon, Sunset, Midnight);
+   function Nearest (Part : Day_Part; Lat, Lon : Real; Seconds_J2000 : Real) return Real;
+
    --  Seconds since 2000-01-01 12:00 UTC, now, plus offset in hours
    function Now_J2000 (Offset_Hours : Real := 0.0) return Real;
 
    --  Fill Render_Ctx.Frame lighting/fog fields from the sun and weather
-   procedure Set_Lighting (W : Weather.Conditions; Sun : Vec3; Cam_Lat, Cam_Lon, Cam_Alt : Real);
+   --  (at night the directional light is the moon's)
+   procedure Set_Lighting (W : Weather.Conditions; Sun, Moon : Vec3; Cam_Lat, Cam_Lon, Cam_Alt : Real);
 
    --  1 in or under a thunderstorm's clouds, fading to 0 from the top of the
    --  highest broken/overcast/CB layer to 600 m above it (lightning and thunder)

@@ -102,7 +102,11 @@ package Sim is
    --  ("b737"); "" on success, else an error message.  Moves there, loads, starts.
    --  Wx: 0 live weather, 1 gusty crosswind, 2 low cloud and rain, 3 fog at the
    --  destination (Atc_Flight.Wx_Scenario)
-   function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0) return String;
+   --  Part: 0 the clock as it is, 1 day, 2 sunset, 3 night (the nearest one at From)
+   function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0; Part : Natural := 0) return String;
+
+   Landing_Light : Boolean := True;       --  Ctrl+L
+   procedure Toggle_Landing_Light;
    procedure End_Mission;
    function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)

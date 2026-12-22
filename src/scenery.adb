@@ -1196,7 +1196,7 @@ package body Scenery is
      "   emit = base * u_glow * (0.75 + 0.25 * abs(n.z)); }" &
      " else if (v_color.r < 0.01 && v_color.g > 0.99 && v_color.b > 0.99) { base = vec3(0.72, 0.72, 0.70);" &
      "   emit = base * u_glow2; }" &
-     " vec3 c = base * (u_ambient + u_sun_color * d * 0.9);" &
+     " vec3 c = base * (u_ambient + land_light(v_world) + u_sun_color * d * 0.9);" &
      --  lights carry through the haze much further than lit surfaces
      " float dist = length(v_world);" &
      " float t = exp(-pow(dist / (u_fog_dist * 2.5), 1.6) * 3.0);" &
@@ -1261,7 +1261,7 @@ package body Scenery is
      "    float n = noise(wp * 0.25) * 0.6 + noise(wp * 2.0) * 0.4;" &
      "    col = vec3(0.47, 0.47, 0.45) * (0.85 + 0.3 * n);" &
      "    vec2 g = fract(wp / 7.5); if (min(g.x, g.y) < 0.012) col *= 0.8; }" &
-     "  vec3 c = col * (u_ambient + u_sun_color * max(u_sun.z, 0.0) * 0.9);" &
+     "  vec3 c = col * (u_ambient + land_light(v_world) + u_sun_color * max(u_sun.z, 0.0) * 0.9);" &
      "  frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
 
    Light_VS : constant String :=
@@ -1422,6 +1422,7 @@ package body Scenery is
       Shaders.Set (Prog, "u_ambient", Float (F.Ambient.X), Float (F.Ambient.Y), Float (F.Ambient.Z));
       Shaders.Set (Prog, "u_fog_color", Float (F.Fog_Color.X), Float (F.Fog_Color.Y), Float (F.Fog_Color.Z));
       Shaders.Set (Prog, "u_fog_dist", Float (F.Fog_Dist));
+      Shaders.Set_Landing_Light (Prog);
    end Set_Common;
 
    function Model_Of (L : Layer) return Mat4 is (Render_Ctx.Model (L.Origin, Transpose (L.To_ENU)));

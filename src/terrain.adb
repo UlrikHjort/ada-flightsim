@@ -633,7 +633,7 @@ package body Terrain is
      " float det = noise(dp * 0.35) * 0.5 + noise(dp * 1.7) * 0.3 + noise(dp * 6.0) * 0.2;" &
      " albedo *= mix(1.0, 0.78 + 0.44 * det, 1.0 - smoothstep(300.0, 2500.0, dist));" &
      " float d = max(dot(n, u_sun), 0.0);" &
-     " vec3 c = albedo * (u_ambient + u_sun_color * (0.35 + 0.65 * d));" &
+     " vec3 c = albedo * (u_ambient + land_light(v_world) + u_sun_color * (0.35 + 0.65 * d));" &
      --  night lights (VIIRS Black Marble): warm sodium glow where the satellite saw light
      " vec3 l = texture(u_lights, v_uv).rgb; float lum = dot(l, vec3(0.3, 0.5, 0.2));" &
      " float glow = smoothstep(0.16, 0.75, lum);" &
@@ -913,6 +913,7 @@ package body Terrain is
       Shaders.Set (Program, "u_ambient", Float (F.Ambient.X), Float (F.Ambient.Y), Float (F.Ambient.Z));
       Shaders.Set (Program, "u_fog_color", Float (F.Fog_Color.X), Float (F.Fog_Color.Y), Float (F.Fog_Color.Z));
       Shaders.Set (Program, "u_fog_dist", Float (F.Fog_Dist));
+      Shaders.Set_Landing_Light (Program);
       Shaders.Set_Int (Program, "u_tex", 0);
       Shaders.Set_Int (Program, "u_lights", 1);
       Shaders.Set (Program, "u_night", Float (Night));

@@ -267,7 +267,7 @@ package body Vehicle_Models is
      "in vec3 v_normal; in vec3 v_color; in vec3 v_world; out vec4 frag;" & ASCII.LF &
      "void main() { vec3 n = normalize(v_normal); if (!gl_FrontFacing) n = -n;" &
      " float d = max(dot(n, u_sun), 0.0);" &
-     " vec3 c = v_color * (u_ambient + u_sun_color * d * 0.9);" &
+     " vec3 c = v_color * (u_ambient + land_light(v_world) + u_sun_color * d * 0.9);" &
      " frag = vec4(apply_fog(c, length(v_world)), 1.0); }";
 
    Inst_Prog : GLuint := 0;
@@ -398,6 +398,7 @@ package body Vehicle_Models is
                Shaders.Set (Inst_Prog, "u_ambient", Float (F.Ambient.X), Float (F.Ambient.Y), Float (F.Ambient.Z));
                Shaders.Set (Inst_Prog, "u_fog_color", Float (F.Fog_Color.X), Float (F.Fog_Color.Y), Float (F.Fog_Color.Z));
                Shaders.Set (Inst_Prog, "u_fog_dist", Float (F.Fog_Dist));
+               Shaders.Set_Landing_Light (Inst_Prog);
                Started := True;
             end if;
             Upload_Stream (Inst_VBO, Instances (K));

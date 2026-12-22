@@ -114,6 +114,12 @@ package body Sim is
 
    Reset_Armed : Real := 0.0;          --  seconds left to confirm a reset with R
 
+   procedure Toggle_Landing_Light is
+   begin
+      Landing_Light := not Landing_Light;
+      Flash (if Landing_Light then "Landing light on" else "Landing light off");
+   end Toggle_Landing_Light;
+
    procedure Toggle_Gear is
    begin
       if not Aircraft.Current.Retract then
@@ -799,7 +805,7 @@ package body Sim is
              & ": listen to the controller (F4 repeats)");
    end Begin_Flight;
 
-   function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0) return String is
+   function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0; Part : Natural := 0) return String is
       Dep  : constant Natural := Airports.Find (From);
       Dest : constant Natural := Airports.Find (To);
    begin
@@ -839,6 +845,10 @@ package body Sim is
       Cfg.Use_Pos := False;
       Weather.Set_Position (Airports.All_Airports (Dep).Lat, Airports.All_Airports (Dep).Lon);
       Weather.Refresh_Now;
+      if Part in 1 .. 3 then
+         Shift_Clock (Sky.Nearest (Sky.Day_Part'Val (Part - 1), Airports.All_Airports (Dep).Lat,
+                                   Airports.All_Airports (Dep).Lon, Clock_J2000) - Clock_J2000);
+      end if;
       Choose_Start (Dep, "");
       Place_At_Start;
       Pending_Flight := True;
@@ -1118,7 +1128,7 @@ package body Sim is
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Failures.Update (Dt * Sim_Rate, Plane);
          if not Shot_Mode then                --  recordings are not the pilot's flights
-            Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name));
+            Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name), Night => Sky.Night > 0.8);
          end if;
       end if;
       declare
@@ -1362,7 +1372,7 @@ package body Sim is
          Frame.ECEF_To_Cam_ENU := To_ENU;
          Frame.Width := Width;
          Frame.Height := Height;
-         Sky.Set_Lighting (Wx, Sun, G.Lat, G.Lon, G.Alt);
+         Sky.Set_Lighting (Wx, Sun, Sky.Moon_ENU (G.Lat, G.Lon, Clock_J2000), G.Lat, G.Lon, G.Alt);
          Sky.Set_Reflection (Wx, G.Lat, G.Lon, G.Alt, Activity."=" (Activity.Levels (Activity.Details), Activity.High));
          if Lightning > 0.01 then
             declare
@@ -1372,6 +1382,25 @@ package body Sim is
                Frame.Fog_Color := Frame.Fog_Color + Vec3'(0.45, 0.48, 0.6) * Flash_Seen;
                Frame.Sky_Zenith := Frame.Sky_Zenith + Vec3'(0.35, 0.38, 0.5) * Flash_Seen;
             end;
+         end if;
+         --  the landing light: from the nose, a little down; in daylight it hardly shows
+         if Landing_Light and then not Plane.Crashed then
+            declare
+               Nose : Vec3 := (1.5, 0.0, 0.5);
+               Big  : constant Boolean := Aircraft.Current.Mass > 5_000.0;
+            begin
+               for K in 1 .. Aircraft.Current.N_Contacts loop
+                  if Aircraft.Current.Contacts (K).Steer then
+                     Nose := (Aircraft.Current.Contacts (K).P.X, 0.0, Aircraft.Current.Contacts (K).P.Z - 0.7);
+                  end if;
+               end loop;
+               Frame.Land_Pos := To_ENU * (Plane_ECEF + Body_ECEF * Nose - Cam);
+               Frame.Land_Dir := To_ENU * (Body_ECEF * Normalize (Vec3'(1.0, 0.0, (if Big then 0.05 else 0.08))));
+               Frame.Land_Range := (if Big then 150.0 else 70.0);
+               Frame.Land_Level := 0.08 + 0.92 * Sky.Night;
+            end;
+         else
+            Frame.Land_Level := 0.0;
          end if;
          Scenery.Night_Factor := Sky.Night;
          Scenery.Set_Date (Clock_J2000);
