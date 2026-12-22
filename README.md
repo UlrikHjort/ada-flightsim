@@ -288,6 +288,35 @@ go-around only the next landing counts. The best scores are kept in
 and time come back when the challenge ends. `--mission landing-7` starts
 number 7.
 
+### Helicopter missions
+
+Missions → Helicopter: four missions for the light helicopter, each with its
+own weather, flown from a nearby airport against a par time:
+
+* **Air ambulance**: land in a field at Taastrup by a road accident, then
+  on the round pad on the roof of Rigshospitalet, 72 m above the street.
+* **Rescue in the Baltic**: hover 8 to 28 m over a life raft south of
+  Bornholm while three people are winched up, then land at the hospital in
+  Rønne.
+* **Forest fire at Ronneby**: hover low over a lake until the bucket is full,
+  fly half a tonne of water to the fire and drop it with Enter. Three good
+  drops put it out.
+* **Spare parts to Horns Rev**: the deck of the wind farm's platform, 30 m
+  above the North Sea, in a gale.
+
+You cannot see straight down from a helicopter, so close to the place a small
+display shows it from above, nose up: the circle is where to be, the line
+where you drift in the next 3 seconds, the blue dot where the water would
+land, and the bar the height with its limits in green. Passengers and water
+weigh, and the helicopter needs more collective. After a landing, lower the
+collective and wait.
+
+The score is out of 100: 40 for the time, 30 for soft landings (or few
+drops), 30 for the right place. The best scores are kept in
+`~/.config/ada-flightsim/heli.cfg`. R R starts the mission again;
+`--mission heli-2` starts number 2. The raft, the accident and the fire are
+invented; the lake, the forest, the hospitals and the platform's place are real.
+
 ### Failures and emergencies
 
 Missions → Failure: an engine failure or an engine fire, now or just after
@@ -413,6 +442,7 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | D | approach: follow the ILS (localizer, then glide slope) or VOR course; in a mission first the route |
 | F4 | repeat the flight controller's last call |
 | Enter, Tab | flights with ATC: read back the clearance or send a request; pick a request |
+| Enter | forest fire mission: drop the water |
 | F5 / F6, F7 / F8 | autopilot heading -/+ 1°, altitude -/+ 100 ft |
 | 9 / 0, F2 / F3 | autopilot vertical speed -/+ 100 fpm, speed -/+ 1 kt |
 | B (hold), P | wheel brakes, parking brake |
@@ -552,7 +582,10 @@ src/
   taxiways.*      taxiway network from the map tiles, routes, holding points
   ground_control.* taxi route followed, runway crossings, incursions, new routes
   taxi_lights.*   green lights along the route, red stop bar
-  landing_challenge.* the landing challenges: approaches, score, best scores
+  landing_challenge.* the landing challenges: approaches, score
+  heli_missions.* the helicopter missions: steps, winch, bucket, fire, score
+  heli_scene.*    raft, ambulance, decks, fire and smoke for them
+  best_scores.*   best scores in a small file
   logbook.*       the pilot's logbook: flights detected and written, the report
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
   traffic_models.* procedural airliners, business jets, helicopters for traffic
@@ -603,7 +636,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test && ./bin/landing_test /tmp/landing-test.cfg && ./bin/taxi_test
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test && ./bin/landing_test /tmp/landing-test.cfg && ./bin/taxi_test && ./bin/heli_test /tmp/heli-test.cfg
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.

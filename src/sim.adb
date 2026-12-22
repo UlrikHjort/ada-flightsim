@@ -38,6 +38,8 @@ with System;
 use type Gdk.Types.Gdk_Key_Type;
 with Geo;
 with Ground_Control;
+with Heli_Missions;
+with Heli_Scene;
 with Taxi_Lights;
 with Net;
 with Airports;
@@ -305,6 +307,7 @@ package body Sim is
    procedure Begin_Julgran (Watch : Boolean);
    procedure Begin_Flight;
    procedure Begin_Challenge;
+   procedure Begin_Heli;
    Form_Dist : Real := 420.0;
    Auto_Log  : Real := 0.0;
    Auto_Done : Boolean := False;
@@ -323,6 +326,8 @@ package body Sim is
       Place_At_Start;
       if Landing_Challenge.Active then
          Begin_Challenge;                         --  R in a landing challenge: the approach again
+      elsif Heli_Missions.Active then
+         Begin_Heli;                              --  R in a helicopter mission: from the start again
       elsif Formation.Active then
          Begin_Julgran (Formation.Watching);      --  R in the mission: start the round again
       elsif Atc_Flight.Active then
@@ -347,7 +352,7 @@ package body Sim is
    function Set_Aircraft (Id : String) return String is
    begin
       Logbook.Interrupt ("aircraft changed");
-      if Landing_Challenge.Active then
+      if Landing_Challenge.Active or else Heli_Missions.Active then
          Restore_Weather;                  --  another aircraft: the challenge is off
          Cfg.Air_Ft := 0.0;
       end if;
@@ -488,6 +493,7 @@ package body Sim is
       Vehicle_Models.Init_GL;
       Vector_Tiles.Init_GL;
       Taxi_Lights.Init_GL;
+      Heli_Scene.Init_GL;
       Precip.Init_GL;
       HUD_Layer.Init_GL;
    end Init_GL;
@@ -785,6 +791,7 @@ package body Sim is
 
    --  a landing challenge: waiting for the scenery, and the clock before it
    Pending_Challenge, Challenge_Id : Natural := 0;
+   Pending_Heli, Heli_Id : Natural := 0;       --  the same for a helicopter mission
    Saved_Clock_Real   : Boolean := True;
    Saved_Clock_Offset, Saved_Clock_Fixed : Real := 0.0;
 
@@ -800,7 +807,10 @@ package body Sim is
 
    procedure Restore_Weather is
    begin
-      if Landing_Challenge.Active or else Pending_Challenge /= 0 then
+      if Landing_Challenge.Active or else Pending_Challenge /= 0 or else Heli_Missions.Active or else Pending_Heli /= 0
+      then
+         Heli_Missions.Stop;
+         Pending_Heli := 0;
          Landing_Challenge.Stop;
          Pending_Challenge := 0;
          Failures.Clear;
@@ -945,6 +955,66 @@ package body Sim is
       return "";
    end Start_Flight;
 
+   --  a challenge or helicopter mission: other missions off, its own weather
+   --  and hour (put back by Restore_Weather), and its airport
+   procedure Prepare_Mission (Idx : Positive; Runway, Metar : String; Air_Ft, Final_Kt : Real; Part : Sky.Day_Part) is
+   begin
+      Formation.Stop;
+      Pending_Julgran := False;
+      Atc_Flight.Stop;
+      Pending_Flight := False;
+      Restore_Weather;
+      Set_Flight_Metar (Metar);
+      Walking := False;
+      Plane_Hidden := False;
+      Cfg.Airport := To_Unbounded_String (To_String (Airports.All_Airports (Idx).Ident));
+      Cfg.Runway := To_Unbounded_String (Runway);
+      Cfg.Air_Ft := Air_Ft;
+      Cfg.Final_Kt := Final_Kt;
+      Cfg.Use_Pos := False;
+      Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
+      Weather.Refresh_Now;
+      Saved_Clock_Real := Clock_Real;
+      Saved_Clock_Offset := Clock_Offset;
+      Saved_Clock_Fixed := Clock_Fixed;
+      Shift_Clock (Sky.Nearest (Part, Airports.All_Airports (Idx).Lat,
+                                Airports.All_Airports (Idx).Lon, Clock_J2000) - Clock_J2000);
+      Choose_Start (Idx, Runway);
+   end Prepare_Mission;
+
+   procedure Begin_Heli is
+   begin
+      Failures.Clear;
+      Wx := Weather.Current;
+      Place_At_Start;
+      Ctl.Parking_Brake := False;
+      Heli_Missions.Start (Heli_Id, Start_Lat, Start_Lon, Keep => not Shot_Mode);
+      Nav.NAV1 := (others => <>);
+   end Begin_Heli;
+
+   function Start_Heli (K : Positive) return String is
+      M   : Heli_Missions.Mission renames Heli_Missions.All_Missions (K);
+      Idx : constant Natural := Airports.Find (M.Airport.all);
+   begin
+      if Idx = 0 or else Airports.All_Airports (Idx).First_Rwy = 0 then
+         return "No runway data for " & M.Airport.all;
+      end if;
+      declare
+         Err : constant String := Set_Aircraft ("heli");
+      begin
+         if Err /= "" then
+            return Err;
+         end if;
+      end;
+      Prepare_Mission (Idx, "", M.Metar.all, 0.0, 0.0, Sky.Noon);
+      Place_At_Start;
+      Heli_Id := K;
+      Pending_Heli := K;
+      Loading := True;
+      Load_Time := 0.0;
+      return "";
+   end Start_Heli;
+
    procedure Begin_Challenge is
       C : Landing_Challenge.Challenge renames Landing_Challenge.All_Challenges (Challenge_Id);
    begin
@@ -973,27 +1043,7 @@ package body Sim is
             return Err;
          end if;
       end;
-      Formation.Stop;
-      Pending_Julgran := False;
-      Atc_Flight.Stop;
-      Pending_Flight := False;
-      Restore_Weather;
-      Set_Flight_Metar (C.Metar.all);
-      Walking := False;
-      Plane_Hidden := False;
-      Cfg.Airport := To_Unbounded_String (C.Airport.all);
-      Cfg.Runway := To_Unbounded_String (C.Runway.all);
-      Cfg.Air_Ft := C.Height_Ft;
-      Cfg.Final_Kt := C.Speed_Kt;
-      Cfg.Use_Pos := False;
-      Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
-      Weather.Refresh_Now;
-      Saved_Clock_Real := Clock_Real;
-      Saved_Clock_Offset := Clock_Offset;
-      Saved_Clock_Fixed := Clock_Fixed;
-      Shift_Clock (Sky.Nearest ((if C.Night then Sky.Midnight else Sky.Noon), Airports.All_Airports (Idx).Lat,
-                                Airports.All_Airports (Idx).Lon, Clock_J2000) - Clock_J2000);
-      Choose_Start (Idx, C.Runway.all);
+      Prepare_Mission (Idx, C.Runway.all, C.Metar.all, C.Height_Ft, C.Speed_Kt, (if C.Night then Sky.Midnight else Sky.Noon));
       Place_At_Start;
       Challenge_Id := K;
       Pending_Challenge := K;
@@ -1008,6 +1058,9 @@ package body Sim is
          Restore_Weather;
          Cfg.Air_Ft := 0.0;                --  R is now a start on this runway
          Flash ("Challenge ended");
+      elsif Heli_Missions.Active or else Pending_Heli /= 0 then
+         Restore_Weather;
+         Flash ("Mission ended");
       elsif Formation.Active then
          Formation.Stop;
          Pending_Julgran := False;
@@ -1229,6 +1282,22 @@ package body Sim is
                Pending_Challenge := 0;
                Begin_Challenge;
             end if;
+            if Length (Cfg.Mission) = 6 and then Slice (Cfg.Mission, 1, 5) = "heli-" then
+               --  --mission heli-2: a helicopter mission, once at the first start
+               declare
+                  Err : constant String := Start_Heli (Positive'Value (Slice (Cfg.Mission, 6, 6)));
+               begin
+                  Cfg.Mission := Null_Unbounded_String;
+                  Loading := False;
+                  if Err /= "" then
+                     Put_Line (Err);
+                  end if;
+               end;
+            end if;
+            if Pending_Heli /= 0 then
+               Pending_Heli := 0;
+               Begin_Heli;
+            end if;
             if Pending_Flight then
                Pending_Flight := False;
                Begin_Flight;
@@ -1296,12 +1365,20 @@ package body Sim is
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Failures.Update (Dt * Sim_Rate, Plane);
          Landing_Challenge.Update (Dt * Sim_Rate, Plane);
+         Heli_Missions.Update (Dt * Sim_Rate, Plane, Ctl.Throttle);
          if not Shot_Mode then                --  recordings are not the pilot's flights
             Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name), Night => Sky.Night > 0.8);
          end if;
       end if;
       declare
          M : constant String := Landing_Challenge.Take_Message;
+      begin
+         if M /= "" then
+            Flash (M);
+         end if;
+      end;
+      declare
+         M : constant String := Heli_Missions.Take_Message;
       begin
          if M /= "" then
             Flash (M);
@@ -1627,6 +1704,7 @@ package body Sim is
                Scenery.Draw;
                Traffic.Draw;
                Formation.Draw;
+               Heli_Scene.Draw;
                Movers.Draw (Near => Pass = 2);
                if (View /= Cockpit or else Walking) and then not Plane_Hidden then
                   Plane_Model.Draw (Plane_ECEF, Body_ECEF, Plane, Prop_Angle);
@@ -1636,6 +1714,7 @@ package body Sim is
                Traffic.Draw_Lights;
                Formation.Draw_Lights;
                Taxi_Lights.Draw;
+               Heli_Scene.Draw_Lights;
                Movers.Draw_Lights (Near => Pass = 2);
                Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
                if Pass = 2 then
@@ -1855,6 +1934,8 @@ package body Sim is
             AP_Approach;
          elsif K = GDK_Return and then Atc_Flight.Active then
             Atc_Flight.Talk;              --  read back, or send the request
+         elsif K = GDK_Return and then Heli_Missions.Active then
+            Heli_Missions.Act (Plane);           --  drop the water
          elsif K = GDK_Tab and then Atc_Flight.Active then
             Atc_Flight.Next_Request;
          elsif K = GDK_F4 then

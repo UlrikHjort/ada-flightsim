@@ -64,6 +64,7 @@ with Gtk.Menu_Bar;             use Gtk.Menu_Bar;
 with Gtk.Scrolled_Window;      use Gtk.Scrolled_Window;
 with Gtk.Text_View;            use Gtk.Text_View;
 with Logbook;
+with Heli_Missions;
 with Landing_Challenge;
 with Pango.Font;
 with Math3D;                   use Math3D;
@@ -1050,6 +1051,15 @@ package body Menus is
             else ""));
    end Fl_Update;
 
+   --  a helicopter mission: the item's name is its index
+   procedure M_Heli (I : access Gtk_Menu_Item_Record'Class) is
+      Err : constant String := Sim.Start_Heli (Positive'Value (I.Get_Name));
+   begin
+      if Err /= "" then
+         Message (Err);
+      end if;
+   end M_Heli;
+
    procedure M_Taxi (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1597,6 +1607,17 @@ package body Menus is
       Item (M, "_Plan a flight with ATC...", M_Plan_Flight'Access);
       Item (M, "Flights with ATC: start on the _apron or on the runway", M_Taxi'Access);
       Item (M, "Landing _challenge...", M_Landing'Access);
+      for K in Heli_Missions.All_Missions'Range loop
+         declare
+            It : Gtk_Menu_Item;
+         begin
+            Gtk_New_With_Label (It, "Helicopter: " & Heli_Missions.All_Missions (K).Title.all & "  ("
+                                & Landing_Challenge.Level_Name (Heli_Missions.All_Missions (K).Level) & ")");
+            It.Set_Name (Integer'Image (K));
+            It.On_Activate (M_Heli'Access);
+            M.Append (It);
+         end;
+      end loop;
       Separator (M);
       Item (M, "_End mission", M_End_Mission'Access);
       Item (M, "_Logbook...", M_Logbook'Access);

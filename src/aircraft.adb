@@ -209,7 +209,27 @@ package body Aircraft is
    ------------------------------------------------------------------
    Last_Ground : Real := 0.0;
 
-   procedure Ground (Lat, Lon : Real; H : out Real; Known : out Boolean) is
+   type Deck is record
+      Lat, Lon, Radius, Elev : Real := 0.0;
+   end record;
+   Decks   : array (1 .. 8) of Deck;
+   N_Decks : Natural := 0;
+
+   procedure Add_Deck (Lat, Lon, Radius, Elev_M : Real) is
+   begin
+      if N_Decks < Decks'Last then
+         N_Decks := N_Decks + 1;
+         Decks (N_Decks) := (Lat, Lon, Radius, Elev_M);
+      end if;
+   end Add_Deck;
+
+   procedure Clear_Decks is
+   begin
+      N_Decks := 0;
+   end Clear_Decks;
+
+   --  the ground under Alt (m)
+   procedure Ground (Lat, Lon, Alt : Real; H : out Real; Known : out Boolean) is
    begin
       Terrain.Height_At (Lat, Lon, H, Known);
       if Known then
@@ -217,6 +237,13 @@ package body Aircraft is
       else
          H := Last_Ground;
       end if;
+      for K in 1 .. N_Decks loop
+         if Alt > Decks (K).Elev - 1.5 and then abs (Lat - Decks (K).Lat) < 0.001
+           and then Geo.Distance (Lat, Lon, Decks (K).Lat, Decks (K).Lon) < Decks (K).Radius
+         then
+            H := Real'Max (H, Decks (K).Elev);
+         end if;
+      end loop;
    end Ground;
 
    procedure Reset (S : out State; Lat, Lon, Ground_Elev, Heading_Deg : Real) is
@@ -339,12 +366,12 @@ package body Aircraft is
       Wind  : Vec3;
       F_B   : Vec3 := Zero3;     --  body forces
       M_B   : Vec3 := Zero3;     --  body moments
-      F_N   : Vec3 := (0.0, 0.0, M.Mass * G0);   --  NED forces (gravity)
+      F_N   : Vec3 := (0.0, 0.0, (M.Mass + Payload_Kg) * G0);   --  NED forces (gravity)
       Flap_Frac : constant Real := (if M.Flap_Max > 0.0 then S.Flap_Deg / M.Flap_Max else 0.0);
       On_Gnd : Boolean := False;
       Elev, Ail, Rud : Real;
    begin
-      Ground (S.Lat, S.Lon, Gnd, Known);
+      Ground (S.Lat, S.Lon, S.Alt, Gnd, Known);
       S.Ground_Elev := Gnd;
       S.Ground_Known := Known;
       S.AGL := S.Alt - M.Gear_Height - Gnd;
@@ -600,7 +627,7 @@ package body Aircraft is
 
       --  integrate translational motion (NED, flat-earth locally)
       declare
-         Acc : constant Vec3 := (F_N + R * F_B) / M.Mass;
+         Acc : constant Vec3 := (F_N + R * F_B) / (M.Mass + Payload_Kg);
          R_M, R_N : Real;
       begin
          S.G_Load := -Vec3'(Rt * (Acc - (0.0, 0.0, G0))).Z / G0;

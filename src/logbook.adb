@@ -36,6 +36,7 @@ with Atc_Flight;
 with Failures;                use type Failures.Kind;
 with Formation;
 with Geo;
+with Heli_Missions;
 with Landing_Challenge;
 
 package body Logbook is
@@ -61,6 +62,7 @@ package body Logbook is
    Failure : Failures.Kind := Failures.None;
    Julgran : Boolean := False;
    Challenge : Natural := 0;            --  the landing challenge flown
+   Heli      : Natural := 0;            --  the helicopter mission flown
    Stood     : Boolean := False;        --  on the ground since the last start (else: started in the air)
    Night_Landing : Boolean := False;    --  the last touchdown was in the dark
 
@@ -133,7 +135,7 @@ package body Logbook is
    procedure Write (Result : String; Lat, Lon : Real) is
       use Ada.Text_IO;
       F : File_Type;
-      Heli : constant Boolean := Aircraft.Current.Engine = Aircraft.Turboshaft;
+      Rotor : constant Boolean := Aircraft.Current.Engine = Aircraft.Turboshaft;
       Notes : Unbounded_String;
       procedure Note (S : String) is
       begin
@@ -159,6 +161,11 @@ package body Logbook is
                & (if Landing_Challenge.Final_Score >= 0
                   then ", score" & Integer'Image (Landing_Challenge.Final_Score) & "/100" else ""));
       end if;
+      if Heli /= 0 then
+         Note ("helicopter mission: " & Heli_Missions.All_Missions (Heli).Title.all
+               & (if Heli_Missions.Final_Score >= 0 then ", score" & Integer'Image (Heli_Missions.Final_Score) & "/100"
+                  else ""));
+      end if;
       if Night_Landing then
          Note ("night landing");
       end if;
@@ -180,7 +187,7 @@ package body Logbook is
                    & "Touchdown fpm;Result;Notes");
       end if;
       Put_Line (F, Ada.Calendar.Formatting.Image (Start_Time) (1 .. 16) & Sep & To_String (Craft) & Sep
-                & Place (Dep_Lat, Dep_Lon, Heli) & Sep & Place (Lat, Lon, Heli) & Sep & Hours (Air_T) & Sep
+                & Place (Dep_Lat, Dep_Lon, Rotor) & Sep & Place (Lat, Lon, Rotor) & Sep & Hours (Air_T) & Sep
                 & Img (Dist_M / 1000.0) & Sep & Img (Max_Ft) & Sep & Img (Real (Landings)) & Sep
                 & (if Landings > 0 then Img (Last_Fpm) else "") & Sep & Result & Sep & To_String (Notes));
       Close (F);
@@ -225,6 +232,7 @@ package body Logbook is
                   Failure := Failures.None;
                   Julgran := Formation.Active;
                   Challenge := Landing_Challenge.Current;
+                  Heli := Heli_Missions.Current;
                end if;
             end if;
          when Flying | Stopping =>

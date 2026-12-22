@@ -114,6 +114,8 @@ package Sim is
 
    --  A landing challenge (index in Landing_Challenge.All_Challenges); as Start_Flight
    function Start_Challenge (K : Positive) return String;
+   --  A helicopter mission (index in Heli_Missions.All_Missions); as Start_Flight
+   function Start_Heli (K : Positive) return String;
    procedure End_Mission;
    function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)

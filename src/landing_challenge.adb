@@ -24,13 +24,11 @@
 -- ***************************************************************************
 
 
-with Ada.Directories;
-with Ada.Environment_Variables;
 with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Functions;
 with Ada.Strings.Fixed;       use Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;   use Ada.Strings.Unbounded;
-with Ada.Text_IO;
 with Airports;
+with Best_Scores;
 with Geo;
 with Math3D;                  use Math3D;
 
@@ -54,8 +52,6 @@ package body Landing_Challenge is
    Verdict  : Unbounded_String;
    Msg      : Unbounded_String;
    File     : Unbounded_String;
-   Bests    : array (All_Challenges'Range) of Integer := (others => -1);
-   Loaded   : Boolean := False;
 
    function Img (X : Real) return String is (Trim (Integer'Image (Integer (X)), Ada.Strings.Left));
 
@@ -63,78 +59,15 @@ package body Landing_Challenge is
    --  best scores
    ------------------------------------------------------------------
    function Path return String is
-     (if Length (File) > 0 then To_String (File)
-      else (if Ada.Environment_Variables.Exists ("HOME") then Ada.Environment_Variables.Value ("HOME") else ".")
-        & "/.config/ada-flightsim/landing.cfg");
+     (if Length (File) > 0 then To_String (File) else Best_Scores.Config_Path ("landing.cfg"));
 
    procedure Set_Path (Path : String) is
    begin
       File := To_Unbounded_String (Path);
-      Loaded := False;
+      Best_Scores.Forget;
    end Set_Path;
 
-   procedure Load is
-      use Ada.Text_IO;
-      F : File_Type;
-   begin
-      if Loaded then
-         return;
-      end if;
-      Loaded := True;
-      Bests := (others => -1);
-      if not Ada.Directories.Exists (Path) then
-         return;
-      end if;
-      Open (F, In_File, Path);
-      while not End_Of_File (F) loop
-         declare
-            Row : constant String := Get_Line (F);
-            Eq  : constant Natural := Index (Row, "=");
-         begin
-            for K in Bests'Range loop
-               if Eq > 1 and then Row (Row'First .. Eq - 1) = All_Challenges (K).Id.all then
-                  Bests (K) := Integer'Max (-1, Integer'Min (100, Integer'Value (Row (Eq + 1 .. Row'Last))));
-               end if;
-            end loop;
-         exception
-            when Constraint_Error => null;          --  a line that is not ours
-         end;
-      end loop;
-      Close (F);
-   exception
-      when others =>
-         if Is_Open (F) then
-            Close (F);
-         end if;
-   end Load;
-
-   procedure Save is
-      use Ada.Text_IO;
-      F : File_Type;
-      Dir : constant String := Ada.Directories.Containing_Directory (Path);
-   begin
-      if not Ada.Directories.Exists (Dir) then
-         Ada.Directories.Create_Path (Dir);
-      end if;
-      Create (F, Out_File, Path);
-      for K in Bests'Range loop
-         if Bests (K) >= 0 then
-            Put_Line (F, All_Challenges (K).Id.all & "=" & Img (Real (Bests (K))));
-         end if;
-      end loop;
-      Close (F);
-   exception
-      when others =>
-         if Is_Open (F) then
-            Close (F);
-         end if;
-   end Save;
-
-   function Best (K : Positive) return Integer is
-   begin
-      Load;
-      return Bests (K);
-   end Best;
+   function Best (K : Positive) return Integer is (Best_Scores.Get (Path, All_Challenges (K).Id.all));
 
    ------------------------------------------------------------------
    --  the score
@@ -219,12 +152,11 @@ package body Landing_Challenge is
       Result := Total;
       Verdict := To_Unbounded_String (Text);
       if Total > Old and then Total > 0 then
-         Bests (Cur) := Total;
          if Old >= 0 then
             Append (Verdict, "  New best (before:" & Integer'Image (Old) & ")");
          end if;
          if Save_It then
-            Save;
+            Best_Scores.Put (Path, All_Challenges (Cur).Id.all, Total);
          end if;
       end if;
       Msg := To_Unbounded_String (Text & ": " & Img (Real (Total)) & "/100");
@@ -300,7 +232,7 @@ package body Landing_Challenge is
       end if;
       if Line = 1 then
          return "Landing challenge" & Integer'Image (Cur) & ": " & C.Title.all & "  (" & Level_Name (C.Level)
-           & (if Best (Cur) >= 0 then ", best" & Integer'Image (Bests (Cur)) else "") & ")";
+           & (if Best (Cur) >= 0 then ", best" & Integer'Image (Best (Cur)) else "") & ")";
       end if;
       case St is
          when Approach =>

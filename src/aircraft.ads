@@ -177,6 +177,13 @@ package Aircraft is
    --  flap angle (deg) for a notch of the current aircraft
    function Flap_Angle (Notch : Natural) return Real;
 
+   --  raised landing decks (roofs, platforms): solid from above within Radius
+   procedure Add_Deck (Lat, Lon, Radius, Elev_M : Real);
+   procedure Clear_Decks;
+
+   --  load carried besides the aircraft's own mass
+   Payload_Kg : Real := 0.0;
+
    function Gear_Height return Real is (Current.Gear_Height);
 
    --  Air density (kg/m^3) and speed of sound (m/s) at altitude, METAR-adjusted ISA

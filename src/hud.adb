@@ -48,6 +48,7 @@ with Atc_Traffic;
 with Render_Ctx;
 with Geo;
 with Ground_Control;
+with Heli_Missions;
 with Taxiways;
 with Airports; use type Airports.Navaid_Kind;
 with Sound;
@@ -895,6 +896,122 @@ package body HUD is
       Trail_N := Natural'Min (Trail_N + 1, Trail_Max);
    end Record_Trail;
 
+   --  the route on the map: a flight with ATC, a helicopter mission or the formation's round
+   type Route_Of is (Atc, Heli, Round);
+   function Whose return Route_Of is
+     (if Atc_Flight.Map_Points > 0 then Atc elsif Heli_Missions.Map_Points > 0 then Heli else Round);
+   function Route_Points return Natural is
+     (case Whose is when Atc => Atc_Flight.Map_Points, when Heli => Heli_Missions.Map_Points,
+                    when Round => Formation.Map_Points);
+   function Route_Target return Natural is
+     (case Whose is when Atc => Atc_Flight.Map_Target, when Heli => Heli_Missions.Map_Target,
+                    when Round => Formation.Map_Target);
+   function Route_Ident (K : Positive) return String is
+     (case Whose is when Atc => Atc_Flight.Map_Ident (K), when Heli => Heli_Missions.Map_Ident (K),
+                    when Round => Formation.Map_Ident (K));
+   procedure Route_Pos (K : Positive; Lat, Lon : out Real) is
+   begin
+      case Whose is
+         when Atc => Atc_Flight.Map_Pos (K, Lat, Lon);
+         when Heli => Heli_Missions.Map_Pos (K, Lat, Lon);
+         when Round => Formation.Map_Pos (K, Lat, Lon);
+      end case;
+   end Route_Pos;
+
+   --  Helicopter missions, close to the place: seen from above, the nose up.
+   --  The circle is where to be, the line the way it drifts in 3 s, the blue
+   --  dot where the water would land; on the right the height and its limits
+   procedure Hover_Display (H : Real) is
+      Side  : constant Real := 170.0;
+      X0    : constant Real := 16.0;
+      Y0    : constant Real := H - Side - 16.0
+        - (if Sim.Show_Panel and then Aircraft."/=" (Aircraft.Current.Panel, Aircraft.Hud) then Real'Min (230.0, H * 0.3)
+           else 0.0);
+      Cx    : constant Real := X0 + 72.0;
+      Cy    : constant Real := Y0 + Side / 2.0 + 6.0;
+      P     : Aircraft.State renames Sim.Plane;
+      Hd    : constant Real := P.Heading * Deg;
+      Ahead, Right, Dist, Scale, X, Y : Real;
+   begin
+      if Heli_Missions.Step_Now = 0 then
+         return;
+      end if;
+      Heli_Missions.Target_Offset (Ahead, Right, Dist);
+      if Dist > 400.0 then
+         return;
+      end if;
+      Scale := 62.0 / (if Dist > 180.0 then 400.0 elsif Dist > 70.0 then 180.0 elsif Dist > 25.0 then 70.0 else 25.0);
+      Color (0.02, 0.05, 0.08, 0.8);
+      Rect (X0, Y0, Side, Side);
+      Fill (Cr);
+      declare
+         S : Heli_Missions.Step renames
+           Heli_Missions.All_Missions (Heli_Missions.Current).Steps (Heli_Missions.Step_Now);
+      begin
+         Save (Cr);
+         Rect (X0, Y0, 144.0, Side);
+         Clip (Cr);
+         X := Cx + Right * Scale;
+         Y := Cy - Ahead * Scale;
+         if Heli_Missions.Good then
+            Color (0.2, 1.0, 0.4);
+         else
+            Color (1.0, 0.8, 0.2);
+         end if;
+         Width (2.5);
+         Arc_Path (X, Y, Real'Max (4.0, S.Radius * Scale), 0.0, 2.0 * Pi);
+         Stroke (Cr);
+         Circle (X, Y, 3.0);
+         Fill (Cr);
+         --  the helicopter and its drift
+         Color (1.0, 1.0, 1.0);
+         Width (2.0);
+         Move (Cx - 8.0, Cy); Line (Cx + 8.0, Cy);
+         Move (Cx, Cy - 11.0); Line (Cx, Cy + 11.0);
+         Stroke (Cr);
+         Color (0.4, 0.9, 1.0);
+         Move (Cx, Cy);
+         Line (Cx + 3.0 * (P.V_NED.Y * Cos (Hd) - P.V_NED.X * Sin (Hd)) * Scale,
+               Cy - 3.0 * (P.V_NED.X * Cos (Hd) + P.V_NED.Y * Sin (Hd)) * Scale);
+         Stroke (Cr);
+         if Heli_Missions.Carrying then
+            Heli_Missions.Water_Offset (P, Ahead, Right);
+            Color (0.35, 0.6, 1.0);
+            Circle (Cx + Right * Scale, Cy - Ahead * Scale, 5.0);
+            Fill (Cr);
+         end if;
+         Restore (Cr);
+         --  the height, 0 to twice the upper limit (landing: 30 m)
+         declare
+            Hi  : constant Real := (if S.High > 0.0 then S.High else 15.0);
+            Bx  : constant Real := X0 + 150.0;
+            Bot : constant Real := Y0 + Side - 14.0;
+            Len : constant Real := Side - 44.0;
+            function At_H (M : Real) return Real is (Bot - Len * Clamp (M / (2.0 * Hi), 0.0, 1.0));
+         begin
+            Color (0.3, 0.35, 0.4);
+            Rect (Bx, Bot - Len, 8.0, Len);
+            Fill (Cr);
+            if S.High > 0.0 then
+               Color (0.1, 0.6, 0.25);
+               Rect (Bx, At_H (S.High), 8.0, At_H (S.Low) - At_H (S.High));
+               Fill (Cr);
+            end if;
+            Color (1.0, 1.0, 1.0);
+            Rect (Bx - 4.0, At_H (P.AGL) - 1.5, 16.0, 3.0);
+            Fill (Cr);
+         end;
+         if Heli_Missions.Progress > 0.0 then
+            Color (0.2, 1.0, 0.4);
+            Rect (X0 + 4.0, Y0 + Side - 8.0, 138.0 * Heli_Missions.Progress, 5.0);
+            Fill (Cr);
+         end if;
+      end;
+      Font (11.0, True, True);
+      Color (0.9, 0.95, 1.0);
+      Text (X0 + 6.0, Y0 + 15.0, I (Dist) & " m   " & I (P.GS_Kt) & " kt   " & I (Real'Max (P.AGL, 0.0)) & " m up");
+   end Hover_Display;
+
    --  heading-up map in a square box: runways, navaids, NAV1 course, route, track, traffic, wind
    --  taxiing: the airport's taxiways and names, runways, the route, heading up
    procedure Ground_Map (X0, Y0, Side : Real) is
@@ -1218,21 +1335,16 @@ package body HUD is
       --  the route of the mission: legs flown dim, the active leg bright, the
       --  next point named in bold
       declare
-         Use_Atc : constant Boolean := Atc_Flight.Map_Points > 0;
-         N   : constant Natural := (if Use_Atc then Atc_Flight.Map_Points else Formation.Map_Points);
-         Tgt : constant Natural := (if Use_Atc then Atc_Flight.Map_Target else Formation.Map_Target);
+         N   : constant Natural := Route_Points;
+         Tgt : constant Natural := Route_Target;
          procedure Pos (K : Positive; X, Y : out Real) is
             La, Lo : Real;
          begin
-            if Use_Atc then
-               Atc_Flight.Map_Pos (K, La, Lo);
-            else
-               Formation.Map_Pos (K, La, Lo);
-            end if;
+            Route_Pos (K, La, Lo);
             Project (La, Lo, X, Y);
          end Pos;
          function Ident (K : Positive) return String is
-           (if Use_Atc then Atc_Flight.Map_Ident (K) else Formation.Map_Ident (K));
+           (Route_Ident (K));
          X1, Y1, X2, Y2 : Real;
       begin
          if N >= 2 then
@@ -1332,21 +1444,16 @@ package body HUD is
       Text (X0 + 8.0, Y0 + 18.0, "TRK " & Pad (Integer (Hdg) mod 360, 3) & "  GS " & I (P.GS_Kt));
       Text (X0 + 8.0, Y0 + Side - 10.0, I (Rng) & " NM");
       declare
-         Use_Atc : constant Boolean := Atc_Flight.Map_Points > 0;
-         Tgt : constant Natural := (if Use_Atc then Atc_Flight.Map_Target else Formation.Map_Target);
+         Tgt : constant Natural := Route_Target;
          La, Lo : Real;
       begin
          if Tgt /= 0 then
-            if Use_Atc then
-               Atc_Flight.Map_Pos (Tgt, La, Lo);
-            else
-               Formation.Map_Pos (Tgt, La, Lo);
-            end if;
+            Route_Pos (Tgt, La, Lo);
             declare
                D   : constant Real := Geo.Distance (P.Lat, P.Lon, La, Lo);
                Brg : constant Real := Geo.Bearing (P.Lat, P.Lon, La, Lo);
                Min : constant Real := D / Real'Max (P.GS_Kt * 0.514_444, 1.0) / 60.0;
-               Id  : constant String := (if Use_Atc then Atc_Flight.Map_Ident (Tgt) else Formation.Map_Ident (Tgt));
+               Id  : constant String := Route_Ident (Tgt);
                Txt : constant String := Id & "  " & Pad (Integer (Brg) mod 360, 3) & "  " & I (D / 1852.0) & " nm"
                  & (if P.GS_Kt > 30.0 then "  " & I (Min) & " min" else "");
             begin
@@ -1959,13 +2066,17 @@ package body HUD is
       if not Sim.Walking then
          Autopilot_Strip (W);
       end if;
-      if (Formation.Active or else Atc_Flight.Active or else Landing_Challenge.Active)
+      if Heli_Missions.Active and then not Sim.Walking then
+         Hover_Display (H);
+      end if;
+      if (Formation.Active or else Atc_Flight.Active or else Landing_Challenge.Active or else Heli_Missions.Active)
         and then not Sim.Shot_Mode
       then
          declare
             N_Own : Natural := 0;
             function Own (K : Positive) return String is
               (if Landing_Challenge.Active then Landing_Challenge.Status (K)
+               elsif Heli_Missions.Active then Heli_Missions.Status (K)
                elsif Formation.Active then Formation.Status (K) else Atc_Flight.Status (K));
             --  in a flight with ATC: the last exchange of the other aircraft below
             function Line (K : Positive) return String is
@@ -1988,6 +2099,7 @@ package body HUD is
                   Lines (K) := U (Line (K));
                end loop;
                Font (14.0, (if Landing_Challenge.Active then Landing_Challenge.Good
+                             elsif Heli_Missions.Active then Heli_Missions.Good
                              elsif Formation.Active then Formation.Good else Atc_Flight.Good), True);
                Text_Box (16.0, 132.0, Lines, 14.0);
             end;
