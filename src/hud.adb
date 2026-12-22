@@ -51,6 +51,7 @@ with Airports; use type Airports.Navaid_Kind;
 with Sound;
 with Capture;
 with Failures;
+with Landing_Challenge;
 with Sky;
 
 package body HUD is
@@ -1773,15 +1774,18 @@ package body HUD is
       if not Sim.Walking then
          Autopilot_Strip (W);
       end if;
-      if (Formation.Active or else Atc_Flight.Active) and then not Sim.Shot_Mode then
+      if (Formation.Active or else Atc_Flight.Active or else Landing_Challenge.Active)
+        and then not Sim.Shot_Mode
+      then
          declare
             N_Own : Natural := 0;
             function Own (K : Positive) return String is
-              (if Formation.Active then Formation.Status (K) else Atc_Flight.Status (K));
+              (if Landing_Challenge.Active then Landing_Challenge.Status (K)
+               elsif Formation.Active then Formation.Status (K) else Atc_Flight.Status (K));
             --  in a flight with ATC: the last exchange of the other aircraft below
             function Line (K : Positive) return String is
               (if K <= N_Own then Own (K)
-               elsif K = N_Own + 1 and then not Formation.Active and then Atc_Traffic.Last_Line /= ""
+               elsif K = N_Own + 1 and then Atc_Flight.Active and then Atc_Traffic.Last_Line /= ""
                then "Radio: " & Atc_Traffic.Last_Line
                else "");
             N : Natural := 0;
@@ -1798,7 +1802,8 @@ package body HUD is
                for K in Lines'Range loop
                   Lines (K) := U (Line (K));
                end loop;
-               Font (14.0, (if Formation.Active then Formation.Good else Atc_Flight.Good), True);
+               Font (14.0, (if Landing_Challenge.Active then Landing_Challenge.Good
+                             elsif Formation.Active then Formation.Good else Atc_Flight.Good), True);
                Text_Box (16.0, 132.0, Lines, 14.0);
             end;
          end;

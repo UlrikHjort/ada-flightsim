@@ -64,6 +64,7 @@ with Gtk.Menu_Bar;             use Gtk.Menu_Bar;
 with Gtk.Scrolled_Window;      use Gtk.Scrolled_Window;
 with Gtk.Text_View;            use Gtk.Text_View;
 with Logbook;
+with Landing_Challenge;
 with Pango.Font;
 with Math3D;                   use Math3D;
 with Sim;
@@ -1161,6 +1162,69 @@ package body Menus is
       end if;
    end M_Failure;
 
+   --  landing challenges: the list with the best scores, and what each one is
+   Lc_Pick : Gtk_Combo_Box_Text;
+   Lc_Info : Gtk_Label;
+   procedure Lc_Changed (C : access Gtk.Combo_Box.Gtk_Combo_Box_Record'Class) is
+      K : constant Integer := Integer (C.Get_Active) + 1;
+   begin
+      if K in Landing_Challenge.All_Challenges'Range then
+         declare
+            L : Landing_Challenge.Challenge renames Landing_Challenge.All_Challenges (K);
+         begin
+            Lc_Info.Set_Text (L.Hint.all & ASCII.LF
+                              & L.Airport.all & " runway " & L.Runway.all & ", "
+                              & Aircraft_Name (Sim.Data_Dir & "/aircraft/" & L.Aircraft_Id.all & ".acf") & ASCII.LF
+                              & L.Metar.all);
+         end;
+      end if;
+   end Lc_Changed;
+
+   procedure M_Landing (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+      D : constant Gtk_Dialog := New_Dialog ("Landing challenge");
+      G : Gtk_Grid;
+      W : Gtk_Widget;
+      R : Gtk_Response_Type;
+      pragma Unreferenced (W);
+   begin
+      Gtk_New (G);
+      G.Set_Row_Spacing (8);
+      D.Get_Content_Area.Pack_Start (G, True, True, 0);
+      Gtk_New (Lc_Pick);
+      for K in Landing_Challenge.All_Challenges'Range loop
+         Lc_Pick.Append_Text
+           (Trim (Integer'Image (K), Ada.Strings.Left) & ". " & Landing_Challenge.All_Challenges (K).Title.all
+            & "  (" & Landing_Challenge.Level_Name (Landing_Challenge.All_Challenges (K).Level) & ")"
+            & (if Landing_Challenge.Best (K) >= 0
+               then "   best" & Integer'Image (Landing_Challenge.Best (K)) & "/100" else "   not flown yet"));
+      end loop;
+      Lc_Pick.On_Changed (Lc_Changed'Access);
+      G.Attach (Lc_Pick, 0, 0);
+      Gtk_New (Lc_Info);
+      Lc_Info.Set_Halign (Align_Start);
+      G.Attach (Lc_Info, 0, 1);
+      G.Attach (Label ("<small>You start on the final approach, gear down and flaps out, and fly it to the full stop."
+                       & ASCII.LF & "100 points: 40 for a soft touchdown, 20 for the centre line, 25 for the touchdown"
+                       & ASCII.LF & "point, 15 for a straight roll without bouncing. R R flies it again.</small>", True),
+                0, 2);
+      Lc_Pick.Set_Active (Gint (Integer'Max (Landing_Challenge.Current, 1) - 1));
+      W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
+      W := D.Add_Button ("Fly", Gtk_Response_OK);
+      D.Set_Default_Response (Gtk_Response_OK);
+      R := Run_Paused (D);
+      if R = Gtk_Response_OK and then Lc_Pick.Get_Active >= 0 then
+         declare
+            Err : constant String := Sim.Start_Challenge (Integer (Lc_Pick.Get_Active) + 1);
+         begin
+            if Err /= "" then
+               Message (Err);
+            end if;
+         end;
+      end if;
+      D.Destroy;
+   end M_Landing;
+
    --  the logbook: totals, hours per aircraft and the flights, newest first
    procedure M_Logbook (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
@@ -1518,6 +1582,7 @@ package body Menus is
          end;
       end loop;
       Item (M, "_Plan a flight with ATC...", M_Plan_Flight'Access);
+      Item (M, "Landing _challenge...", M_Landing'Access);
       Separator (M);
       Item (M, "_End mission", M_End_Mission'Access);
       Item (M, "_Logbook...", M_Logbook'Access);

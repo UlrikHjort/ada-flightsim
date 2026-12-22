@@ -61,6 +61,7 @@ with Sea_Life;
 with Activity;
 with Failures;
 with Logbook;
+with Landing_Challenge;
 with Vehicle_Models;
 with Render_Ctx;   use Render_Ctx;
 
@@ -80,6 +81,7 @@ package body Sim is
    K_Look_L, K_Look_R : Boolean := False;
    Key_Elev, Key_Ail, Key_Rud : Real := 0.0;   --  keyboard contributions
    Prev_Joy_Thr : Real := -1.0;
+   Keep_Throttle : Boolean := False;
    Pilot_Stick  : Real := 0.0;      --  the pilot's own stick deflection (for autopilot disconnect)
    Look_Yaw, Look_Pitch : Real := 0.0;         --  cockpit head direction, deg
    Last_Dt    : Real := 0.0;
@@ -164,6 +166,7 @@ package body Sim is
       Ctl := (others => <>);
       Ctl.Parking_Brake := True;
       Prev_Joy_Thr := -1.0;
+      Keep_Throttle := Cfg.Air_Ft > 0.0 and then Cfg.Final_Kt > 0.0;
       Ctl.Gear_Down := True;
       Ctl.Flaps := Aircraft.Current.Takeoff_Flaps;
       Plane.Flap_Deg := Aircraft.Flap_Angle (Ctl.Flaps);
@@ -173,8 +176,10 @@ package body Sim is
             M   : Aircraft.Model renames Aircraft.Current;
             Lat : Real := Start_Lat;
             Lon : Real := Start_Lon;
-            V   : constant Real := M.Air_Start_Kt * 0.514_444;
-            Back : constant Real := Real'Max (3000.0, V * 30.0);
+            Final : constant Boolean := Cfg.Final_Kt > 0.0;
+            V   : constant Real := (if Final then Cfg.Final_Kt else M.Air_Start_Kt) * 0.514_444;
+            Back : constant Real := (if Final then Cfg.Air_Ft * 0.3048 / Tan (3.0 * Deg) - 300.0
+                                     else Real'Max (3000.0, V * 30.0));
          begin
             if not Cfg.Use_Pos then
                Geo.Offset (Lat, Lon, -Back * Sin (Start_Hdg * Deg), -Back * Cos (Start_Hdg * Deg));
@@ -187,11 +192,20 @@ package body Sim is
             Ctl.Parking_Brake := False;
             Ctl.Throttle := M.Air_Start_Throttle;
             Plane.N1 := Ctl.Throttle / 0.95;
-            if M.Retract then
+            if Final then                  --  gear and flaps out, going down the slope
+               Plane.V_NED.Z := V * Sin (3.0 * Deg);
+               Ctl.Flaps := Natural'Max (M.Flap_Notches - 1, Natural'Min (1, M.Flap_Notches));
+               Plane.Flap_Deg := Aircraft.Flap_Angle (Ctl.Flaps);
+               if not M.FBW then
+                  Ctl.Trim := -0.03;
+               end if;
+               Plane.AGL := Cfg.Air_Ft * 0.3048;        --  the wind up here is not the wind at the surface
+               Autopilot.Settle_On_Slope (Plane, Ctl, Cfg.Final_Kt, Start_Hdg, Wx);
+            elsif M.Retract then
                Ctl.Gear_Down := False;
                Plane.Gear_Pos := 0.0;
             end if;
-            if not M.FBW then
+            if not M.FBW and then not Final then
                Ctl.Trim := -0.03;
             end if;
          end;
@@ -287,6 +301,7 @@ package body Sim is
 
    procedure Begin_Julgran (Watch : Boolean);
    procedure Begin_Flight;
+   procedure Begin_Challenge;
    Form_Dist : Real := 420.0;
    Auto_Log  : Real := 0.0;
    Auto_Done : Boolean := False;
@@ -303,7 +318,9 @@ package body Sim is
    procedure Reset_Aircraft is
    begin
       Place_At_Start;
-      if Formation.Active then
+      if Landing_Challenge.Active then
+         Begin_Challenge;                         --  R in a landing challenge: the approach again
+      elsif Formation.Active then
          Begin_Julgran (Formation.Watching);      --  R in the mission: start the round again
       elsif Atc_Flight.Active then
          Begin_Flight;                            --  R in a flight: from the start again
@@ -322,9 +339,15 @@ package body Sim is
       return Plane.Alt - Aircraft.Gear_Height - H;
    end Height_Above_Ground;
 
+   procedure Restore_Weather;    --  a flight's own weather off again (below)
+
    function Set_Aircraft (Id : String) return String is
    begin
       Logbook.Interrupt ("aircraft changed");
+      if Landing_Challenge.Active then
+         Restore_Weather;                  --  another aircraft: the challenge is off
+         Cfg.Air_Ft := 0.0;
+      end if;
       Aircraft.Load_Model (To_String (Cfg.Data_Dir) & "/aircraft/" & Id & ".acf");
       Cfg.Aircraft_Id := To_Unbounded_String (Id);
       Autopilot.Disengage;
@@ -398,8 +421,6 @@ package body Sim is
    function Aircraft_Id return String is (To_String (Cfg.Aircraft_Id));
    function Data_Dir return String is (To_String (Cfg.Data_Dir));
 
-   procedure Restore_Weather;    --  a flight's own weather off again (below)
-
    function Relocate (Airport, Runway : String; Air_Ft : Real) return String is
       Idx : constant Natural := Airports.Find (Airport);
    begin
@@ -411,6 +432,7 @@ package body Sim is
       Cfg.Airport := To_Unbounded_String (Airport);
       Cfg.Runway := To_Unbounded_String (Runway);
       Cfg.Air_Ft := Air_Ft;
+      Cfg.Final_Kt := 0.0;
       Cfg.Use_Pos := False;
       Formation.Stop;
       Atc_Flight.Stop;
@@ -511,13 +533,19 @@ package body Sim is
          declare
             T : constant Real := Joystick.Throttle;
          begin
-            if Prev_Joy_Thr < 0.0 or else abs (T - Prev_Joy_Thr) > 0.004 then
+            if Keep_Throttle and then (Prev_Joy_Thr < 0.0 or else abs (T - Prev_Joy_Thr) < 0.03) then
+               --  a trimmed start: the throttle stays until the lever really moves (it jitters a step or two)
+               if Prev_Joy_Thr < 0.0 then
+                  Prev_Joy_Thr := T;
+               end if;
+            elsif Prev_Joy_Thr < 0.0 or else abs (T - Prev_Joy_Thr) > 0.004 then
                if Prev_Joy_Thr >= 0.0 and then Autopilot.AT_Engaged and then abs (T - Prev_Joy_Thr) > 0.03 then
                   Autopilot.AT_Engaged := False;
                   Flash ("Autothrottle off");
                end if;
                Ctl.Throttle := T;
                Prev_Joy_Thr := T;
+               Keep_Throttle := False;
             end if;
          end;
       end if;
@@ -751,6 +779,11 @@ package body Sim is
    Saved_Metar : Unbounded_String;
    Fog_Shown   : Boolean := False;
 
+   --  a landing challenge: waiting for the scenery, and the clock before it
+   Pending_Challenge, Challenge_Id : Natural := 0;
+   Saved_Clock_Real   : Boolean := True;
+   Saved_Clock_Offset, Saved_Clock_Fixed : Real := 0.0;
+
    procedure Set_Flight_Metar (Raw : String) is
    begin
       if not Wx_Replaced then
@@ -763,6 +796,15 @@ package body Sim is
 
    procedure Restore_Weather is
    begin
+      if Landing_Challenge.Active or else Pending_Challenge /= 0 then
+         Landing_Challenge.Stop;
+         Pending_Challenge := 0;
+         Failures.Clear;
+         Clock_Real := Saved_Clock_Real;   --  and the hour as it was
+         Clock_Offset := Saved_Clock_Offset;
+         Clock_Fixed := Saved_Clock_Fixed;
+         Cfg.Final_Kt := 0.0;
+      end if;
       if Wx_Replaced then
          Wx_Replaced := False;
          Fog_Shown := False;
@@ -857,9 +899,70 @@ package body Sim is
       return "";
    end Start_Flight;
 
+   procedure Begin_Challenge is
+      C : Landing_Challenge.Challenge renames Landing_Challenge.All_Challenges (Challenge_Id);
+   begin
+      Failures.Clear;
+      if C.Engine_Out then
+         Failures.Arm (Failures.Engine, Failures.Airborne_Time, 8.0);
+      end if;
+      Wx := Weather.Current;      --  now, not at the next frame: the start is trimmed for the challenge's wind
+      Place_At_Start;
+      Landing_Challenge.Start (Challenge_Id, Start_Lat, Start_Lon, Plane.Alt - Cfg.Air_Ft * 0.3048, Start_Hdg,
+                               Keep => not Shot_Mode);
+      Nav.NAV1 := (others => <>);
+   end Begin_Challenge;
+
+   function Start_Challenge (K : Positive) return String is
+      C   : Landing_Challenge.Challenge renames Landing_Challenge.All_Challenges (K);
+      Idx : constant Natural := Airports.Find (C.Airport.all);
+   begin
+      if Idx = 0 or else Airports.All_Airports (Idx).First_Rwy = 0 then
+         return "No runway data for " & C.Airport.all;
+      end if;
+      declare
+         Err : constant String := Set_Aircraft (C.Aircraft_Id.all);
+      begin
+         if Err /= "" then
+            return Err;
+         end if;
+      end;
+      Formation.Stop;
+      Pending_Julgran := False;
+      Atc_Flight.Stop;
+      Pending_Flight := False;
+      Restore_Weather;
+      Set_Flight_Metar (C.Metar.all);
+      Walking := False;
+      Plane_Hidden := False;
+      Cfg.Airport := To_Unbounded_String (C.Airport.all);
+      Cfg.Runway := To_Unbounded_String (C.Runway.all);
+      Cfg.Air_Ft := C.Height_Ft;
+      Cfg.Final_Kt := C.Speed_Kt;
+      Cfg.Use_Pos := False;
+      Weather.Set_Position (Airports.All_Airports (Idx).Lat, Airports.All_Airports (Idx).Lon);
+      Weather.Refresh_Now;
+      Saved_Clock_Real := Clock_Real;
+      Saved_Clock_Offset := Clock_Offset;
+      Saved_Clock_Fixed := Clock_Fixed;
+      Shift_Clock (Sky.Nearest ((if C.Night then Sky.Midnight else Sky.Noon), Airports.All_Airports (Idx).Lat,
+                                Airports.All_Airports (Idx).Lon, Clock_J2000) - Clock_J2000);
+      Choose_Start (Idx, C.Runway.all);
+      Place_At_Start;
+      Challenge_Id := K;
+      Pending_Challenge := K;
+      Loading := True;
+      Load_Time := 0.0;
+      return "";
+   end Start_Challenge;
+
    procedure End_Mission is
    begin
-      if Formation.Active then
+      if Landing_Challenge.Active or else Pending_Challenge /= 0 then
+         Restore_Weather;
+         Cfg.Air_Ft := 0.0;                --  R is now a start on this runway
+         Flash ("Challenge ended");
+      elsif Formation.Active then
          Formation.Stop;
          Pending_Julgran := False;
          Flash ("Mission ended");
@@ -1061,6 +1164,23 @@ package body Sim is
                Cfg.Mission := Null_Unbounded_String;
                Pending_Flight := Flight_Dep /= 0 and then Flight_Dest /= 0;
             end if;
+            if Length (Cfg.Mission) in 9 .. 10 and then Slice (Cfg.Mission, 1, 8) = "landing-" then
+               --  --mission landing-3: a landing challenge, once at the first start
+               declare
+                  K   : constant Positive := Positive'Value (Slice (Cfg.Mission, 9, Length (Cfg.Mission)));
+                  Err : constant String := Start_Challenge (K);
+               begin
+                  Cfg.Mission := Null_Unbounded_String;
+                  Loading := False;                --  the scenery here is already loaded
+                  if Err /= "" then
+                     Put_Line (Err);
+                  end if;
+               end;
+            end if;
+            if Pending_Challenge /= 0 then
+               Pending_Challenge := 0;
+               Begin_Challenge;
+            end if;
             if Pending_Flight then
                Pending_Flight := False;
                Begin_Flight;
@@ -1127,10 +1247,18 @@ package body Sim is
       end if;
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Failures.Update (Dt * Sim_Rate, Plane);
+         Landing_Challenge.Update (Dt * Sim_Rate, Plane);
          if not Shot_Mode then                --  recordings are not the pilot's flights
             Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name), Night => Sky.Night > 0.8);
          end if;
       end if;
+      declare
+         M : constant String := Landing_Challenge.Take_Message;
+      begin
+         if M /= "" then
+            Flash (M);
+         end if;
+      end;
       declare
          M : constant String := Failures.Take_Message;
       begin
@@ -1620,7 +1748,7 @@ package body Sim is
             --  reset only on a second R within 3 seconds
             if Reset_Armed > 0.0 then
                Reset_Armed := 0.0;
-               Place_At_Start;
+               Reset_Aircraft;
                Flash ("Reset to the start position");
             else
                Reset_Armed := 3.0;

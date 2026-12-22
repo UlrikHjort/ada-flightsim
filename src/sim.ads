@@ -41,6 +41,7 @@ package Sim is
       Station    : Unbounded_String;           --  force weather station
       Time_Offset_H : Real := 0.0;             --  shift sun time
       Air_Ft     : Real := 0.0;                --  > 0: start airborne this high above the runway
+      Final_Kt   : Real := 0.0;                --  > 0: that start is on a 3 degree final at this speed, gear and flaps out
       Start_View : View_Kind := Cockpit;
       Shot_Path  : Unbounded_String;      --  screenshot mode: save this PNG when loaded, then quit
       Orbit_Set  : Boolean := False;
@@ -107,6 +108,9 @@ package Sim is
 
    Landing_Light : Boolean := True;       --  Ctrl+L
    procedure Toggle_Landing_Light;
+
+   --  A landing challenge (index in Landing_Challenge.All_Challenges); as Start_Flight
+   function Start_Challenge (K : Positive) return String;
    procedure End_Mission;
    function Walk_Pace return String;   --  "walking 5 km/h"
    Clock_Rate : Real := 1.0;          --  how fast simulated time passes (sun, stars)

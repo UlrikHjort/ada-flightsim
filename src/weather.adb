@@ -444,6 +444,9 @@ package body Weather is
       begin
          C.Raw_Taf := To_Unbounded_String (Trim (Taf, Ada.Strings.Both));
       end;
+      if State.Fixed /= "" then
+         return;                         --  a fixed report was set while this one was on its way
+      end if;
       State.Set (C);
       State.Set_Stations (All_Reports);
       Ada.Text_IO.Put_Line ("Weather: " & To_String (C.Raw_Metar) & "  (" & Natural'Image (Natural (All_Reports.Length))
@@ -648,6 +651,15 @@ package body Weather is
    procedure Set_Fixed_Metar (Raw : String) is
    begin
       State.Set_Fixed (Raw);
+      if Raw /= "" then                  --  at once, without waiting for the updater
+         declare
+            C : Conditions;
+         begin
+            Parse_Metar (Raw, C);
+            State.Get_Pos (C.Station_Lat, C.Station_Lon);
+            State.Set (C);
+         end;
+      end if;
    end Set_Fixed_Metar;
 
    function Current return Conditions is (State.Get);

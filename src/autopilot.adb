@@ -325,4 +325,133 @@ package body Autopilot is
       Msg := Null_Unbounded_String;
       return S;
    end Take_Message;
+   procedure Settle_On_Slope (S : in out Aircraft.State; C : in out Aircraft.Controls; Kt, Hdg : Long_Float;
+                              W : Weather.Conditions) is
+      Dt    : constant Real := 0.02;
+      Calm  : constant Weather.Conditions := (others => <>);
+      Lat   : constant Real := S.Lat;
+      Lon   : constant Real := S.Lon;
+      Alt   : constant Real := S.Alt;
+      Hgt   : constant Real := S.AGL;
+      Tm    : constant Real := S.Time;
+      Sel   : constant Real := Spd_Sel;
+      Asel  : constant Real := Alt_Sel;
+      Thr_Sum : Real := 0.0;
+      Wind  : constant Vec3 := Weather.Wind_NED (W, Real'Max (Hgt, 100.0));
+      Pitch, Air, Crab, Along, Head : Real;
+
+      --  Solve for the pitch attitude (deg), the elevator trim and the throttle
+      --  where nothing accelerates: Newton steps with the flight model itself
+      procedure Solve is
+         type Three is array (1 .. 3) of Real;
+         X   : Three := (S.Pitch, C.Trim, C.Throttle);
+         V   : Real := Kt * 0.514_444;            --  true airspeed (corrected for density below)
+         E   : constant Three := (0.05, 0.002, 0.005);
+         procedure Put (X : Three) is
+         begin
+            S.Q := From_Euler (0.0, X (1) * Deg, Hdg * Deg);
+            S.V_NED := (V * Cos (3.0 * Deg) * Cos (Hdg * Deg), V * Cos (3.0 * Deg) * Sin (Hdg * Deg),
+                        V * Sin (3.0 * Deg));
+            S.Omega := Zero3;
+            S.Yaw_Rate_Lp := 0.0;
+            C.Trim := X (2);
+            C.Throttle := X (3);
+            S.N1 := Clamp (X (3) / 0.95, 0.0, 1.0);
+            S.Lat := Lat;
+            S.Lon := Lon;
+            S.Alt := Alt;
+         end Put;
+         --  accelerations along and down (m/s2) and in pitch (rad/s2)
+         function Rates (X : Three) return Three is
+            V0 : Vec3;
+         begin
+            Put (X);
+            V0 := S.V_NED;
+            Aircraft.Step (S, C, Calm, 0.005);
+            return (((S.V_NED.X - V0.X) * Cos (Hdg * Deg) + (S.V_NED.Y - V0.Y) * Sin (Hdg * Deg)) / 0.005,
+                    (S.V_NED.Z - V0.Z) / 0.005, S.Omega.Y / 0.005);
+         end Rates;
+         R, Rk, D : Three;
+         J : array (1 .. 3) of Three;             --  J (k): the change of the rates with X (k)
+         function Det (A, B, C : Three) return Real is
+           (A (1) * (B (2) * C (3) - B (3) * C (2)) - B (1) * (A (2) * C (3) - A (3) * C (2))
+            + C (1) * (A (2) * B (3) - A (3) * B (2)));
+         Dt3 : Real;
+      begin
+         for N in 1 .. 25 loop
+            R := Rates (X);
+            V := V * (1.0 + 0.8 * (Kt / Real'Max (S.IAS_Kt, 1.0) - 1.0));
+            for K in 1 .. 3 loop
+               declare
+                  Xk : Three := X;
+               begin
+                  Xk (K) := Xk (K) + E (K);
+                  Rk := Rates (Xk);
+                  for M in 1 .. 3 loop
+                     J (K) (M) := (Rk (M) - R (M)) / E (K);
+                  end loop;
+               end;
+            end loop;
+            Dt3 := Det (J (1), J (2), J (3));
+            exit when abs Dt3 < 1.0E-9;
+            D := (Det (R, J (2), J (3)) / Dt3, Det (J (1), R, J (3)) / Dt3, Det (J (1), J (2), R) / Dt3);
+            X := (Clamp (X (1) - Clamp (D (1), -2.0, 2.0), -12.0, 14.0),
+                  Clamp (X (2) - Clamp (D (2), -0.1, 0.1), -0.5, 0.5),
+                  Clamp (X (3) - Clamp (D (3), -0.2, 0.2), 0.03, 0.94));
+         end loop;
+         R := Rates (X);                          --  fills the derived values
+         Put (X);
+         S.Pitch := X (1);
+      end Solve;
+   begin
+      Disengage;
+      AT_Engaged := False;
+      Aircraft.Step (S, C, Calm, 0.001);          --  fills the derived values (airspeed, in the air ...)
+      if not Aircraft.Current.FBW then
+         Solve;
+      elsif Toggle (S) = "" and then Toggle_AT (S) = "" then
+         --  fly-by-wire: let the autopilot fly until the control laws have settled
+         Vertical := Vert_Speed;
+         Alt_Sel := -10_000.0;                    --  out of reach: no altitude capture on the way
+         Spd_Sel := Kt;
+         for K in 1 .. 5_000 loop
+            VS_Sel := -S.GS_Kt * 101.27 * 0.0524;
+            Update (S, C, 0.0, Dt);
+            Aircraft.Step (S, C, Calm, Dt);
+            S.Lat := Lat;
+            S.Lon := Lon;
+            S.Alt := Alt;
+            if K > 2_000 then                     --  the autothrottle hunts a little: its mean is what holds the speed
+               Thr_Sum := Thr_Sum + C.Throttle / 3_000.0;
+            end if;
+         end loop;
+         C.Throttle := Thr_Sum;
+         S.N1 := Clamp (Thr_Sum / 0.95, 0.0, 1.0);
+      end if;
+      Disengage;
+      AT_Engaged := False;
+      Spd_Sel := Sel;
+      Alt_Sel := Asel;
+      declare
+         Unused : constant String := Take_Message;       --  not a disconnection the pilot needs to hear of
+         pragma Unreferenced (Unused);
+      begin
+         null;
+      end;
+      C.Elevator := 0.0;
+      C.Aileron := 0.0;
+      C.Rudder := 0.0;
+      S.Omega := Zero3;
+      S.Time := Tm;
+      --  then the wind: the nose into it, so that the track is along Hdg
+      Pitch := S.Pitch;
+      Air := Sqrt (S.V_NED.X ** 2 + S.V_NED.Y ** 2);
+      Along := Wind.X * Cos (Hdg * Deg) + Wind.Y * Sin (Hdg * Deg);
+      Crab := Arcsin (Clamp ((Wind.X * Sin (Hdg * Deg) - Wind.Y * Cos (Hdg * Deg)) / Real'Max (Air, 1.0), -0.7, 0.7));
+      Head := Hdg * Deg + Crab;
+      Along := Air * Cos (Crab) + Along;
+      S.V_NED := (Along * Cos (Hdg * Deg), Along * Sin (Hdg * Deg), S.V_NED.Z);
+      S.Q := From_Euler (0.0, Pitch * Deg, Head);
+   end Settle_On_Slope;
+
 end Autopilot;

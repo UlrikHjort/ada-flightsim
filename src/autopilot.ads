@@ -30,6 +30,7 @@
 --  It writes the stick and throttle each frame while engaged; a firm stick input
 --  disconnects it, and it hands over to the pilot at 100 ft on an approach.
 with Aircraft;
+with Weather;
 
 package Autopilot is
 
@@ -67,6 +68,12 @@ package Autopilot is
 
    --  each frame after the pilot's inputs; Pilot_Stick: largest stick deflection of the pilot
    procedure Update (S : Aircraft.State; C : in out Aircraft.Controls; Pilot_Stick : Long_Float; Dt : Long_Float);
+
+   --  Trim the aircraft for a start in the air on a 3 degree slope at Kt: S and C
+   --  (gear and flaps as they are) come back in steady flight, hands off, with
+   --  the track along Hdg in the wind W (crabbing).  The position is kept.
+   procedure Settle_On_Slope (S : in out Aircraft.State; C : in out Aircraft.Controls; Kt, Hdg : Long_Float;
+                              W : Weather.Conditions);
 
    --  last disconnect message for the HUD ("" if none), cleared when read
    function Take_Message return String;

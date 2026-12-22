@@ -36,6 +36,7 @@ with Atc_Flight;
 with Failures;                use type Failures.Kind;
 with Formation;
 with Geo;
+with Landing_Challenge;
 
 package body Logbook is
 
@@ -59,6 +60,8 @@ package body Logbook is
    Atc_Route : Unbounded_String;
    Failure : Failures.Kind := Failures.None;
    Julgran : Boolean := False;
+   Challenge : Natural := 0;            --  the landing challenge flown
+   Stood     : Boolean := False;        --  on the ground since the last start (else: started in the air)
    Night_Landing : Boolean := False;    --  the last touchdown was in the dark
 
    function Path return String is
@@ -151,6 +154,11 @@ package body Logbook is
          when Failures.Engine_Fire => Note ("engine fire");
          when Failures.Hydraulics => Note ("hydraulic failure");
       end case;
+      if Challenge /= 0 then
+         Note ("landing challenge: " & Landing_Challenge.All_Challenges (Challenge).Title.all
+               & (if Landing_Challenge.Final_Score >= 0
+                  then ", score" & Integer'Image (Landing_Challenge.Final_Score) & "/100" else ""));
+      end if;
       if Night_Landing then
          Note ("night landing");
       end if;
@@ -193,9 +201,15 @@ package body Logbook is
             if P.On_Ground or else P.Crashed then
                St := Idle;
                Up_T := 0.0;
+               Stood := True;
                Dep_Lat := P.Lat;
                Dep_Lon := P.Lon;
             elsif P.AGL > 10.0 then
+               if not Stood then            --  a start in the air
+                  Stood := True;
+                  Dep_Lat := P.Lat;
+                  Dep_Lon := P.Lon;
+               end if;
                St := Rising;
                Up_T := Up_T + Dt;
                if Up_T > 3.0 then
@@ -210,6 +224,7 @@ package body Logbook is
                   Atc_Route := To_Unbounded_String (Atc_Flight.Route_Name);
                   Failure := Failures.None;
                   Julgran := Formation.Active;
+                  Challenge := Landing_Challenge.Current;
                end if;
             end if;
          when Flying | Stopping =>
@@ -259,6 +274,7 @@ package body Logbook is
       St := Idle;
       Up_T := 0.0;
       Stop_T := 0.0;
+      Stood := False;
    end Interrupt;
 
    ------------------------------------------------------------------

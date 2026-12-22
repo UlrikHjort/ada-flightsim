@@ -250,6 +250,25 @@ the departure airport; "Use real time" in the menu sets it back to now.
 * **The gauges** of the six-pack panel are lit dim and red in the dark.
 * **The logbook** notes a night landing.
 
+### Landing challenge
+
+Missions → Landing challenge... has ten approaches, from a calm morning at
+Rønne in the Cessna, over low cloud, a night at Visby, London City's 1500 m
+and a mountain field in Norway, to a gusty crosswind at Billund, an engine
+failure at Arlanda, the jumbo in the rain and foehn at Innsbruck. Each has
+its own aircraft, weather and hour. You start on the final approach, trimmed,
+with gear and flaps out, and fly it to the full stop. With a joystick, the
+throttle stays as trimmed until you move the lever.
+
+The box shows the distance, the slope and the centre line, and then the
+score out of 100: 40 for a soft touchdown, 20 for the centre line, 25 for the
+touchdown point (300 m in; 150 m on a short runway) and 15 for a straight
+roll without bouncing. Off the runway gives 40 at most, a crash 0. After a
+go-around only the next landing counts. The best scores are kept in
+`~/.config/ada-flightsim/landing.cfg`. R R flies it again; your own weather
+and time come back when the challenge ends. `--mission landing-7` starts
+number 7.
+
 ### Failures and emergencies
 
 Missions → Failure: an engine failure or an engine fire, now or just after
@@ -511,6 +530,7 @@ src/
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
   autopilot.*     autopilot and autothrottle (HDG, LOC/NAV, ALT, V/S, G/S, speed)
   failures.*      engine failure, engine fire, hydraulics: arming, warnings, extinguisher
+  landing_challenge.* the landing challenges: approaches, score, best scores
   logbook.*       the pilot's logbook: flights detected and written, the report
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
   traffic_models.* procedural airliners, business jets, helicopters for traffic
@@ -561,7 +581,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test && ./bin/landing_test /tmp/landing-test.cfg
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.

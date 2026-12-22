@@ -53,6 +53,7 @@ with Gtk_Extras;
 with Native_GL;
 with Sim;
 with Failures;
+with Landing_Challenge;
 with Terrain;
 with Joystick;
 
@@ -182,7 +183,8 @@ procedure Flightsim is
       Put_Line ("usage: flightsim [--airport ICAO] [--runway ID] [--metar ""RAW""] [--station ICAO]"
                 & " [--time-offset HOURS] [--air FEET] [--view cockpit|chase|orbit|formation_view] [--pos LAT,LON[,HDG]]"
                 & " [--aircraft c172|f16|heli|b737|md82|b747] [--joystick NAME] [--invert-throttle] [--no-sound] [--no-osm] [--ils] [--map NM]"
-                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap] [--mission julgran|EKCH-ESDF]"
+                & " [--shot FILE.png] [--orbit AZ,EL,DIST] [--orbit-rate DEG/S] [--movie SECONDS[,FPS]] [--no-panel] [--ap]"
+                & " [--mission julgran|EKCH-ESDF|landing-1..10]"
                 & " [--traffic air=LEVEL,bridge=..,ships=..,roads=..,details=..,labels=yes|no]"
                 & " [--size WxH] [--msaa N]");
    end Usage;
@@ -290,8 +292,10 @@ begin
             Cfg.Mission := To_Unbounded_String (Next);
             if To_String (Cfg.Mission) /= "julgran"
               and then not (Length (Cfg.Mission) = 9 and then Element (Cfg.Mission, 5) = '-')
+              and then not (for some K in Landing_Challenge.All_Challenges'Range =>
+                              To_String (Cfg.Mission) = "landing-" & Ada.Strings.Fixed.Trim (K'Image, Ada.Strings.Left))
             then
-               Put_Line ("--mission: unknown mission (julgran, or a flight with ATC: EKCH-ESDF)");
+               Put_Line ("--mission: unknown mission (julgran, a flight with ATC: EKCH-ESDF, or landing-1 .. landing-10)");
                GNAT.OS_Lib.OS_Exit (1);
             end if;
          elsif A = "--orbit-rate" then
@@ -340,7 +344,16 @@ begin
       Cfg.Aircraft_Id := To_Unbounded_String ("gripen");
    end if;
    --  a flight with ATC (EKCH-ESDF): on the departure runway
-   if Length (Cfg.Mission) = 9 then
+   if Length (Cfg.Mission) in 9 .. 10 and then Slice (Cfg.Mission, 1, 8) = "landing-" then
+      declare
+         C : Landing_Challenge.Challenge renames
+           Landing_Challenge.All_Challenges (Positive'Value (Slice (Cfg.Mission, 9, Length (Cfg.Mission))));
+      begin
+         Cfg.Airport := To_Unbounded_String (C.Airport.all);
+         Cfg.Runway := To_Unbounded_String (C.Runway.all);
+         Cfg.Air_Ft := 0.0;
+      end;
+   elsif Length (Cfg.Mission) = 9 then
       Cfg.Use_Pos := False;
       Cfg.Airport := To_Unbounded_String (Slice (Cfg.Mission, 1, 4));
       Cfg.Runway := Null_Unbounded_String;
