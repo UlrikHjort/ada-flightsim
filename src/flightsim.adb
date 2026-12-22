@@ -52,6 +52,7 @@ with Menus;
 with Gtk_Extras;
 with Native_GL;
 with Sim;
+with Failures;
 with Terrain;
 with Joystick;
 
@@ -269,6 +270,14 @@ begin
             Cfg.Air_Ft := 0.0;
          elsif A = "--auto-takeoff" then
             Cfg.Auto_Takeoff := True;        --  for recordings (not in the usage text)
+         elsif A = "--fail" then
+            --  for recordings and tests (not in the usage text): fails after take-off
+            declare
+               F : constant String := Next;
+            begin
+               Failures.Arm ((if F = "fire" then Failures.Engine_Fire elsif F = "hydraulics" then Failures.Hydraulics
+                              else Failures.Engine), Failures.After_Takeoff);
+            end;
          elsif A = "--mission" then
             Cfg.Mission := To_Unbounded_String (Next);
             if To_String (Cfg.Mission) /= "julgran"

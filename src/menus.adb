@@ -67,6 +67,7 @@ with Sky;
 with Weather;
 with Airports;
 with Atc_Flight;
+with Failures;  use type Failures.Trigger;
 with Geo;
 with Joystick;
 with Sound;
@@ -1123,6 +1124,30 @@ package body Menus is
       D.Destroy;
    end M_Plan_Flight;
 
+   --  failures: the item's name is "<kind> <trigger>" or "random" / "clear"
+   procedure M_Failure (I : access Gtk_Menu_Item_Record'Class) is
+      N : constant String := I.Get_Name;
+   begin
+      if N = "random" then
+         Failures.Arm_Random;
+         Sim.Flash ("A failure will come some time in the first 15 minutes in the air");
+      elsif N = "clear" then
+         Failures.Clear;
+         Failures.Restart;
+         Sim.Flash ("No failures (from the next reset)");
+      else
+         declare
+            Sp : constant Natural := Ada.Strings.Fixed.Index (N, " ");
+            T  : constant Failures.Trigger := Failures.Trigger'Value (N (Sp + 1 .. N'Last));
+         begin
+            Failures.Arm (Failures.Kind'Value (N (N'First .. Sp - 1)), T);
+            if T = Failures.After_Takeoff then
+               Sim.Flash ("Armed: the failure comes just after take-off");
+            end if;
+         end;
+      end if;
+   end M_Failure;
+
    procedure M_End_Mission (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1451,6 +1476,33 @@ package body Menus is
       Item (M, "_Plan a flight with ATC...", M_Plan_Flight'Access);
       Separator (M);
       Item (M, "_End mission", M_End_Mission'Access);
+      Separator (M);
+      declare
+         type Text is access constant String;
+         type Choice is record
+            Label, Name : Text;
+         end record;
+         type Choices is array (Positive range <>) of Choice;
+         L : constant Choices :=
+           ((new String'("Failure: engine, _now"), new String'("ENGINE NOW")),
+            (new String'("Failure: engine, after _take-off"), new String'("ENGINE AFTER_TAKEOFF")),
+            (new String'("Failure: engine _fire, now"), new String'("ENGINE_FIRE NOW")),
+            (new String'("Failure: engine fire, after take-off"), new String'("ENGINE_FIRE AFTER_TAKEOFF")),
+            (new String'("Failure: _hydraulics, now"), new String'("HYDRAULICS NOW")),
+            (new String'("Failure: _surprise me during the flight"), new String'("random")),
+            (new String'("Failures: _none"), new String'("clear")));
+      begin
+         for C of L loop
+            declare
+               It : Gtk_Menu_Item;
+            begin
+               Gtk_New_With_Mnemonic (It, C.Label.all);
+               It.Set_Name (C.Name.all);
+               It.On_Activate (M_Failure'Access);
+               M.Append (It);
+            end;
+         end loop;
+      end;
 
       M := Add_Menu ("_View");
       Item (M, "_Cockpit", M_Cockpit'Access);

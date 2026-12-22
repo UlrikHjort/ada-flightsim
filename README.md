@@ -226,6 +226,28 @@ takes any two airports (ICAO codes) and any aircraft.
   allow, and captures the ILS by itself. Take off, set the flaps and gear for
   the approach, and land it from 100 ft.
 
+### Failures and emergencies
+
+Missions → Failure: an engine failure or an engine fire, now or just after
+take-off, a hydraulic failure, or "surprise me" (one of them some time in the
+first 15 minutes in the air). A red warning comes at the top of the screen.
+
+* **Engine failure.** In a twin the left engine stops: half the thrust, and
+  the live engine yaws the nose towards the dead one, so hold it with the
+  rudder. In a single the propeller only windmills: glide to a field or a
+  runway.
+* **Engine fire.** The engine stops and the fire bell rings. F11 fires the
+  extinguisher. A fire left burning for four minutes destroys the aircraft.
+* **Hydraulic failure.** The flaps stay where they are, and G lets the gear
+  fall down by its own weight (the alternate extension, 25 s). Land fast and
+  flat, with a long runway.
+* **Mayday.** In a flight with ATC, Tab offers "MAYDAY" (or "pan pan" for the
+  hydraulics) as the first request. The controller gives you priority and a
+  heading to the nearest airport (or your destination if it is close). There
+  are no corrections after that, and only the landing itself is scored.
+
+A failure comes back after R (reset); Missions → Failures: none clears it.
+
 ### Live air traffic
 
 Real aircraft around you, from the open ADS-B network at
@@ -328,6 +350,7 @@ joystick inputs add together. For the throttle, the input that moved last wins.
 | V, W, H | instrument panel, TAF, help |
 | S or F12 | screenshot (PNG in `captures/`) |
 | F9 | start / stop video recording (MP4 with sound) |
+| F11 | engine fire extinguisher |
 | M | mute |
 | < / > | volume down / up (Sound → Volume... also sets the engine sound against the radio) |
 | [ ] | time of day -1 h / +1 h |
@@ -450,6 +473,7 @@ src/
   mvt.*           Mapbox Vector Tile (protobuf) decoder
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
   autopilot.*     autopilot and autothrottle (HDG, LOC/NAV, ALT, V/S, G/S, speed)
+  failures.*      engine failure, engine fire, hydraulics: arming, warnings, extinguisher
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
   traffic_models.* procedural airliners, business jets, helicopters for traffic
   movers.*        vehicles moving along lanes (bridge, roads, sea routes), car following
@@ -499,7 +523,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.

@@ -27,6 +27,7 @@ with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Fu
 with Ada.Numerics.Float_Random;
 with Ada.Strings.Unbounded;  use Ada.Strings.Unbounded;
 with Airports;
+with Failures;  use type Failures.Kind;
 with Autopilot;
 with Geo;
 with Math3D;     use Math3D;
@@ -269,12 +270,13 @@ package body Atc_Flight is
    Clearance_Read : Boolean := False;
 
    --  requests: chosen with Tab, sent with Enter
-   type Request is (Req_None, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway, Req_Divert, Req_Anyway);
+   type Request is (Req_None, Req_Mayday, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway, Req_Divert, Req_Anyway);
 
    --  below minimums at the destination: the decision (divert or try), and the diversion
    Decision_Pending, Decision_Said, Approach_Anyway, Diverted, Said_Wind : Boolean := False;
    Decision_Wait : Real := 0.0;
    Alt_I, Alt_For : Natural := 0;     --  the alternate, for which destination
+   Emergency : Boolean := False;      --  mayday declared: priority, no corrections
    Chosen_Req : Request := Req_None;
    Reply_To   : Request := Req_None;     --  sent, the answer still to come
    Reply_Wait : Real := 0.0;
@@ -548,6 +550,34 @@ package body Atc_Flight is
       return Alt_I;
    end Alternate;
 
+   --  an emergency: the nearest airport with a runway long enough (any size for
+   --  light aircraft and helicopters), the destination included
+   function Nearest_Field return Natural is
+      Best   : Natural := 0;
+      Best_D : Real := 400_000.0;
+   begin
+      for K in Airports.All_Airports.First_Index .. Airports.All_Airports.Last_Index loop
+         declare
+            A : Airports.Airport renames Airports.All_Airports (K);
+         begin
+            if abs (A.Lat - Cur_Lat) < 3.6 and then abs (A.Lon - Cur_Lon) < 7.0 and then A.First_Rwy /= 0
+              and then (To_String (A.Kind) in "medium_airport" | "large_airport"
+                        or else (Prof.Light or else Prof.Heli))
+            then
+               declare
+                  D : constant Real := Geo.Distance (Cur_Lat, Cur_Lon, A.Lat, A.Lon);
+               begin
+                  if D < Best_D then
+                     Best_D := D;
+                     Best := K;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      return Best;
+   end Nearest_Field;
+
    ------------------------------------------------------------------
    --  The approach: the runway into the wind, an initial fix 30 degrees off
    --  the final course on the side the aircraft comes from, the final fix on
@@ -730,6 +760,7 @@ package body Atc_Flight is
       Msg := Null_Unbounded_String;
       Decision_Pending := False;
       Decision_Said := False;
+      Emergency := False;
       Approach_Anyway := False;
       Diverted := False;
       Said_Wind := False;
@@ -906,9 +937,9 @@ package body Atc_Flight is
    function Ceiling_Said (Ft : Real) return String is
      (if Ft >= 99_999.0 then "no ceiling" else "cloud base " & Alt_Said (Round100 (Ft)));
 
-   --  to the alternate: a new destination, straight there
-   procedure Divert is
-      A : constant Natural := Alternate;
+   --  to the alternate (or, in an emergency, the nearest field): a new destination, straight there
+   procedure Divert (To : Natural := 0) is
+      A : constant Natural := (if To /= 0 then To else Alternate);
    begin
       if A = 0 then
          return;
@@ -937,7 +968,14 @@ package body Atc_Flight is
                                 Real'Max (Cur_Alt_Ft, Int_Ft + 2_000.0));
          Cruise_Ft := Real'Rounding (Cruise_Ft / 1000.0) * 1000.0;
       end;
+      if Emergency then
+         --  low and straight in: down to the intercept altitude at the pilot's discretion
+         Cruise_Ft := Real'Min (Cur_Alt_Ft, Real'Max (Int_Ft, Real'Rounding (Cur_Alt_Ft / 1000.0) * 1000.0));
+      end if;
       Assigned := Cruise_Ft;
+      if Emergency then
+         return;
+      end if;
       Call ("Divert to " & To_String (Dest.Ident) & " " & Place (Dest) & ", heading " & Three (Steer_Heading)
             & ", " & Alt_Shown (Cruise_Ft),
             CS & ", cleared to divert to " & Place (Dest) & ", turn heading " & Spoken_Heading (Steer_Heading)
@@ -983,6 +1021,15 @@ package body Atc_Flight is
    function Higher_Level return Real is (Cruise_Ft + Level_Step);
    function Lower_Level return Real is (Cruise_Ft - Level_Step);
 
+   function Mayday_Said return String is
+     ((if Failures.Failed = Failures.Hydraulics then "pan pan, pan pan, pan pan, " else "mayday, mayday, mayday, ")
+      & (case Failures.Failed is
+            when Failures.Engine => "engine failure",
+            when Failures.Engine_Fire => "engine fire",
+            when Failures.Hydraulics => "hydraulic failure",
+            when Failures.None => "")
+      & ", request vectors to the nearest airport");
+
    function Possible (R : Request) return Boolean is
      (case R is
          when Req_None    => True,
@@ -994,7 +1041,9 @@ package body Atc_Flight is
                                and then Lower_Level >= (if Prof.Light or else Prof.Heli then 1_500.0 else 4_000.0),
          when Req_Runway  => Phase = Descent and then Approach_Built and then Other_Runway /= "",
          when Req_Divert  => Phase in Enroute .. Final and then not Diverted and then Alternate /= 0,
-         when Req_Anyway  => Decision_Pending and then Decision_Said);
+         when Req_Anyway  => Decision_Pending and then Decision_Said,
+         when Req_Mayday  => Failures.Failed /= Failures.None and then not Emergency
+                               and then Phase in Climb_Out .. Final);
 
    function Req_Shown (R : Request) return String is
      (case R is
@@ -1005,7 +1054,8 @@ package body Atc_Flight is
          when Req_Lower   => "lower, " & Alt_Shown (Lower_Level),
          when Req_Runway  => "runway " & Other_Runway,
          when Req_Divert  => "divert to " & To_String (Airports.All_Airports (Alternate).Ident),
-         when Req_Anyway  => "approach anyway");
+         when Req_Anyway  => "approach anyway",
+         when Req_Mayday  => "MAYDAY");
 
    function Req_Said (R : Request) return String is
      (case R is
@@ -1016,7 +1066,8 @@ package body Atc_Flight is
          when Req_Lower   => Alt_Said (Lower_Level),
          when Req_Runway  => "runway " & Spell (Other_Runway),
          when Req_Divert  => "diversion to " & Place (Airports.All_Airports (Alternate)),
-         when Req_Anyway  => "approach to have a look");
+         when Req_Anyway  => "approach to have a look",
+         when Req_Mayday  => Mayday_Said);
 
    --  the controller you are talking to now
    function Facility return String is
@@ -1028,6 +1079,26 @@ package body Atc_Flight is
          when others => Place (Dest) & " tower");
 
    procedure Answer (R : Request; P : Aircraft.State) is
+      procedure Mayday is
+         N : constant Natural := Nearest_Field;
+         Here : constant Boolean := N = 0 or else N = Dest_I
+           or else Geo.Distance (Cur_Lat, Cur_Lon, Dest.Lat, Dest.Lon) < 60_000.0;
+      begin
+         Emergency := True;
+         Decision_Pending := False;
+         if not Here then
+            Divert (N);
+         end if;
+         if Phase in Ground .. Enroute and then Here then
+            Start_Descent;                   --  straight to the approach
+         end if;
+         Call ("MAYDAY acknowledged: priority to " & To_String (Dest.Ident) & " " & Place (Dest) & ", heading "
+               & Three (Steer_Heading) & ", descend at your discretion, any runway. Emergency services standing by",
+               CS & ", mayday acknowledged. You have priority. "
+               & (if Here then "Continue to " else "Nearest airport is ") & Place (Dest) & ", turn heading "
+               & Spoken_Heading (Steer_Heading) & ", descend at your discretion. Emergency services are standing by.",
+               "Heading " & Spoken_Heading (Steer_Heading) & ", " & Place (Dest));
+      end Mayday;
    begin
       if not Possible (R) then
          return;                           --  too late: things have moved on
@@ -1063,6 +1134,8 @@ package body Atc_Flight is
                      CS & ", " & (if R = Req_Higher then "c" else "d") & Up & " " & Alt_Said (L) & ".",
                      (if R = Req_Higher then "C" else "D") & Up & " " & Alt_Said (L));
             end;
+         when Req_Mayday =>
+            Mayday;
          when Req_Divert =>
             Divert;
          when Req_Anyway =>
@@ -1319,6 +1392,9 @@ package body Atc_Flight is
       end case;
 
       --  corrections (Enroute, Descent, Approach): heading, then altitude, then speed
+      if Emergency then
+         return;                              --  the pilot flies as needed
+      end if;
       Off_Hdg_T := (if Route_Active and then abs Turn > 20.0 and then Dist_To (Target) > 3_000.0
                       and then not (Turn > 0.0 and then P.Roll > 8.0)
                       and then not (Turn < 0.0 and then P.Roll < -8.0)
@@ -1392,7 +1468,9 @@ package body Atc_Flight is
                                     elsif Td_Sink > 240.0 then 5 else 0);
             Pts_Lost := Pts_Lost + (if abs Td_Cross > 15.0 then 20 elsif abs Td_Cross > 7.0 then 8 else 0);
             Pts_Lost := Pts_Lost + (if Td_Along < 100.0 or else Td_Along > 900.0 then 15 else 0);
-            Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds + 3 * Missed_RB;
+            if not Emergency then
+               Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds + 3 * Missed_RB;
+            end if;
             Score := Integer'Max (0, 100 - Pts_Lost);
          end;
          Call ("Landed at " & Place (Dest) & ". Score" & Score'Image & "/100",

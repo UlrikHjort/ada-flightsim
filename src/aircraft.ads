@@ -160,6 +160,12 @@ package Aircraft is
       Crashed   : Boolean := False;
       Wind      : Vec3 := Zero3;            --  NED, m/s (includes gusts)
       Time      : Real := 0.0;
+      --  failures (set by Failures): engines out (the left ones first: the
+      --  live ones yaw the nose towards them), hydraulics (the flaps stay where
+      --  they are, the gear moves only by the alternate gravity extension)
+      Engines_Out : Natural := 0;
+      Hyd_Failed  : Boolean := False;
+      Gear_Alt    : Boolean := False;
    end record;
 
    --  Place the aircraft at rest on the ground (Ground_Elev = terrain height)

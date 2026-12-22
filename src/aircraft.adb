@@ -393,6 +393,7 @@ package body Aircraft is
          Ca    : constant Real := Cos (Alpha);
          Sa    : constant Real := Sin (Alpha);
          Thrust : Real;
+         Asym   : Real := 0.0;        --  yaw moment from engines out on one side
       begin
          --  control laws ------------------------------------------------------
          if M.FBW and then V > 40.0 then
@@ -478,6 +479,23 @@ package body Aircraft is
             when Turboshaft =>
                Thrust := 0.0;                    --  rotor forces are computed in Rotor_Forces
          end case;
+         --  failed engines give nothing (a windmilling one a little drag); the live
+         --  ones on the other side yaw the aircraft towards the dead one
+         if S.Engines_Out > 0 and then M.Engine /= Turboshaft then
+            declare
+               Live : constant Natural := Natural'Max (0, M.Engines - S.Engines_Out);
+               Per  : constant Real := Thrust / Real (M.Engines);
+            begin
+               Thrust := Per * Real (Live) - 0.02 * M.Thrust_Mil * Real (M.Engines - Live) / Real (M.Engines)
+                 * Clamp (V / 100.0, 0.0, 1.0);
+               if Live > 0 and then Live < M.Engines then
+                  Asym := -Per * Real (M.Engines - Live) * 0.15 * M.B_W;
+               end if;
+               if Live = 0 and then M.Engine = Piston then
+                  S.RPM := 8.0 * V;              --  the propeller windmills
+               end if;
+            end;
+         end if;
          S.Thrust := Thrust;
 
          declare
@@ -504,7 +522,7 @@ package body Aircraft is
                     Qbar * M.S_W * (-CD * Sa - CL * Ca));
             M_B := (Qbar * M.S_W * M.B_W * C_Roll,
                     Qbar * M.S_W * M.C_W * C_Pitch + Wash * M.S_W * M.C_W * M.Cm_Elev * Elev * 0.5,
-                    Qbar * M.S_W * M.B_W * C_Yaw + Wash * M.S_W * M.B_W * M.Cn_Rud * Rud);
+                    Qbar * M.S_W * M.B_W * C_Yaw + Wash * M.S_W * M.B_W * M.Cn_Rud * Rud + Asym);
          end;
          S.TAS := V;
          S.Mach := Mach;
@@ -634,9 +652,15 @@ package body Aircraft is
          return;
       end if;
       for I in 1 .. N loop
-         S.Flap_Deg := S.Flap_Deg + Clamp (Target_Flap - S.Flap_Deg, -M.Flap_Rate * Hs, M.Flap_Rate * Hs);
+         if not S.Hyd_Failed then
+            S.Flap_Deg := S.Flap_Deg + Clamp (Target_Flap - S.Flap_Deg, -M.Flap_Rate * Hs, M.Flap_Rate * Hs);
+         end if;
          --  the gear cannot retract while the weight is on the wheels
-         if not (S.On_Ground and Target_Gear < S.Gear_Pos) then
+         if S.Hyd_Failed then
+            if S.Gear_Alt then
+               S.Gear_Pos := Real'Min (1.0, S.Gear_Pos + Hs / 25.0);     --  falls down by its weight
+            end if;
+         elsif not (S.On_Ground and Target_Gear < S.Gear_Pos) then
             S.Gear_Pos := S.Gear_Pos + Clamp (Target_Gear - S.Gear_Pos, -Hs / M.Gear_Time, Hs / M.Gear_Time);
          end if;
          S.Speedbrake_Pos := S.Speedbrake_Pos + Clamp (Target_Spoil - S.Speedbrake_Pos, -Hs, 1.5 * Hs);

@@ -25,7 +25,7 @@
 
 --  Procedural sound, synthesised in real time by an Ada task and played via
 --  PulseAudio: engine and propeller, wind, wheel rumble, stall warning horn,
---  touchdown squeal, flap motor and crash.
+--  touchdown squeal, flap motor, crash and the fire bell.
 with Math3D; use Math3D;
 
 package Sound is
@@ -46,6 +46,7 @@ package Sound is
       N1         : Real := 0.0;      --  jet spool 0 .. 1
       Afterburner : Boolean := False;
       Rain       : Real := 0.0;      --  0 .. 1 precipitation on the airframe
+      Fire_Bell  : Boolean := False; --  engine fire warning
    end record;
 
    procedure Start;                  --  opens the audio device and starts the task

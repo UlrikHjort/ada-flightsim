@@ -188,6 +188,8 @@ package body Sound is
       Wind_A, Rumble_A, Horn_A, Flap_A, Master : Float := 0.0;
       Eng_LP, Wind_LP1, Wind_LP2, Rum_LP, Crash_LP, Prop_LP : LP;
       Horn_Phase, Flap_Phase : Float := 0.0;
+      Bell_Phase, Bell_Env : Float := 0.0;
+      Bell_Count : Integer := 0;             --  samples to the next strike
       Whine_Phase, Whine2_Phase, N1_S, AB_S : Float := 0.0;
       Blade_Phase : Float := 0.0;
       Rain_S : Float := 0.0;
@@ -312,6 +314,16 @@ package body Sound is
                   end if;
                   Wind := Run (Wind_LP2, Run (Wind_LP1, Noise, A_Wind), A_Wind2) * Wind_A * 2.5;
                   Rum := Run (Rum_LP, Noise, Coef (70.0)) * Rumble_A * 4.0;
+                  --  fire bell: a strike every 0.25 s, ringing out
+                  if P.Fire_Bell and then not P.Crashed then
+                     Bell_Count := Bell_Count - 1;
+                     if Bell_Count <= 0 then
+                        Bell_Count := Rate / 4;
+                        Bell_Env := 1.0;
+                     end if;
+                  end if;
+                  Bell_Env := Bell_Env * (1.0 - 9.0 / Float (Rate));
+                  Bell_Phase := Frac (Bell_Phase + 2_300.0 / Float (Rate));
                   Horn_Phase := Frac (Horn_Phase + 1650.0 / Float (Rate));
                   Horn := Float'Max (-0.7, Float'Min (0.7, 2.5 * Sin (Two_Pi * Horn_Phase))) * Horn_A
                     * (0.85 + 0.15 * Sin (Two_Pi * Horn_Phase * 0.0045));
@@ -356,7 +368,8 @@ package body Sound is
                      Duck := Duck + (1.0 - Duck) * (1.0 / (0.6 * Float (Rate)));
                   end if;
                   S := (Eng * 0.55 + Prop + Wind + Rum + Flap + Touch + Crash) * Master * Duck * (Float (Eff) / 100.0)
-                    + Horn * Master + VB (I) * Voice_Gain;     --  the stall horn is never lowered
+                    + Horn * Master + VB (I) * Voice_Gain
+                    + 0.09 * Bell_Env * (Sin (Two_Pi * Bell_Phase) + 0.5 * Sin (2.76 * Two_Pi * Bell_Phase));     --  the stall horn is never lowered
                   S := Tanh (S);    --  soft clip
                   Buf (I) := short (S * 30_000.0);
                end;

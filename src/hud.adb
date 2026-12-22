@@ -50,6 +50,7 @@ with Geo;
 with Airports; use type Airports.Navaid_Kind;
 with Sound;
 with Capture;
+with Failures;
 
 package body HUD is
 
@@ -1659,6 +1660,22 @@ package body HUD is
       then
          Moving_Map (W, H);
       end if;
+      --  a failure: a red warning at the top, blinking while the engine burns
+      if Failures.Warning /= "" and then not Sim.Shot_Mode and then not Sim.Walking
+        and then (not Failures.Fire or else Sim.Plane.Time - Real'Floor (Sim.Plane.Time) < 0.6)
+      then
+         declare
+            T  : constant String := Failures.Warning;
+            Tw : Real;
+         begin
+            Font (17.0, True);
+            Tw := Text_Width (T);
+            Color (0.55, 0.0, 0.0, 0.8);
+            Rect (W / 2.0 - Tw / 2.0 - 10.0, 52.0, Tw + 20.0, 28.0);
+            Color (1.0, 0.92, 0.85);
+            Text (W / 2.0 - Tw / 2.0, 72.0, T);
+         end;
+      end if;
       if Sim.Message /= "" and then not Sim.Shot_Mode then
          Font (15.0, False, True);
          Text_Box (W / 2.0 - Text_Width (Sim.Message) / 2.0, 96.0, (1 => U (Sim.Message)), 15.0);
@@ -1729,6 +1746,7 @@ package body HUD is
             U ("N                    moving map: 5 / 15 / 40 nm / off"),
             U ("S / F12              screenshot  (captures/)"),
             U ("F9                   start / stop video recording (MP4 with sound)"),
+            U ("F11                  engine fire extinguisher"),
             U ("M                    mute sound"),
             U ("< / >                volume down / up"),
             U ("[ ]                  time of day -1h / +1h"),

@@ -59,6 +59,7 @@ with Autopilot;
 with Movers;
 with Sea_Life;
 with Activity;
+with Failures;
 with Vehicle_Models;
 with Render_Ctx;   use Render_Ctx;
 
@@ -118,6 +119,13 @@ package body Sim is
          Flash ("This aircraft has fixed landing gear");
       elsif Ctl.Gear_Down and then Plane.On_Ground then
          Flash ("Gear stays down while on the ground");
+      elsif Plane.Hyd_Failed then
+         if Plane.Gear_Pos < 0.99 then
+            Ctl.Gear_Down := True;
+            Failures.Alternate_Gear (Plane);
+         else
+            Flash ("No hydraulics: the gear stays down");
+         end if;
       else
          Ctl.Gear_Down := not Ctl.Gear_Down;
          Flash (if Ctl.Gear_Down then "Gear down" else "Gear up");
@@ -142,6 +150,7 @@ package body Sim is
          H := Start_Elev;
       end if;
       Aircraft.Reset (Plane, Start_Lat, Start_Lon, H, Start_Hdg);
+      Failures.Restart;                    --  all well again; what was armed is armed again
       Autopilot.Disengage;
       Autopilot.AT_Engaged := False;
       Ctl := (others => <>);
@@ -1103,6 +1112,16 @@ package body Sim is
          Atc_Traffic.Update (Dt * Sim_Rate, Plane);
          Show_Fog;
       end if;
+      if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
+         Failures.Update (Dt * Sim_Rate, Plane);
+      end if;
+      declare
+         M : constant String := Failures.Take_Message;
+      begin
+         if M /= "" then
+            Flash (M);
+         end if;
+      end;
       declare
          M : constant String := Atc_Flight.Take_Message;
       begin
@@ -1186,6 +1205,7 @@ package body Sim is
                   Ground_Spd   => Plane.GS_Kt * 0.514,
                   On_Ground    => Plane.On_Ground,
                   Stall        => Plane.Stall_Warn and not Plane.On_Ground,
+                  Fire_Bell    => Failures.Fire,
                   Flaps_Moving => abs (Plane.Flap_Deg - Real (Ctl.Flaps) * Aircraft.Current.Flap_Max
                                        / Real (Natural'Max (Aircraft.Current.Flap_Notches, 1))) > 0.05
                                   or else (Plane.Gear_Pos > 0.01 and Plane.Gear_Pos < 0.99),
@@ -1592,6 +1612,8 @@ package body Sim is
             Capture.Request_Screenshot;
          elsif K = GDK_F9 then
             Capture.Toggle_Recording;
+         elsif K = GDK_F11 then
+            Failures.Extinguish (Plane);
          elsif Is_Char ('t') then
             if Nav.Tune_ILS_Ahead (Plane) then
                Flash ("NAV1: " & Nav.Label (Nav.NAV1));
