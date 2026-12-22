@@ -90,6 +90,10 @@ package Atc_Flight is
    function Say_Digits (S : String) return String;
 
    --  messages for the screen, "" if none; cleared when read
+   --  for the logbook: "EKCH-ESDF" ("" when no flight), the score once landed (-1 before)
+   function Route_Name return String;
+   function Final_Score return Integer;
+
    function Take_Message return String;
 
    --  ready-made flights for the Missions menu

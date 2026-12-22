@@ -1638,4 +1638,8 @@ package body Atc_Flight is
             return "";
       end case;
    end Status;
+   function Route_Name return String is
+     (if Active then To_String (Dep.Ident) & "-" & To_String (Dest.Ident) else "");
+   function Final_Score return Integer is (if Active and then Phase = Landed then Score else -1);
+
 end Atc_Flight;

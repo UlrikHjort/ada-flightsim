@@ -61,6 +61,10 @@ with Gtk.Toggle_Button;        use Gtk.Toggle_Button;
 with Gtk.Widget;               use Gtk.Widget;
 with Gtk.Window;               use Gtk.Window;
 with Gtk.Menu_Bar;             use Gtk.Menu_Bar;
+with Gtk.Scrolled_Window;      use Gtk.Scrolled_Window;
+with Gtk.Text_View;            use Gtk.Text_View;
+with Logbook;
+with Pango.Font;
 with Math3D;                   use Math3D;
 with Sim;
 with Sky;
@@ -1148,6 +1152,31 @@ package body Menus is
       end if;
    end M_Failure;
 
+   --  the logbook: totals, hours per aircraft and the flights, newest first
+   procedure M_Logbook (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+      D  : constant Gtk_Dialog := New_Dialog ("Logbook");
+      Sw : Gtk_Scrolled_Window;
+      T  : Gtk_Text_View;
+      W  : Gtk_Widget;
+      R  : Gtk_Response_Type;
+      pragma Unreferenced (W, R);
+   begin
+      Gtk_New (Sw);
+      Sw.Set_Policy (Policy_Automatic, Policy_Automatic);
+      Sw.Set_Size_Request (1100, 520);
+      Gtk_New (T);
+      T.Set_Editable (False);
+      T.Set_Cursor_Visible (False);
+      T.Override_Font (Pango.Font.From_String ("Monospace 10"));
+      T.Get_Buffer.Set_Text (Logbook.Report);
+      Sw.Add (T);
+      D.Get_Content_Area.Pack_Start (Sw, True, True, 0);
+      W := D.Add_Button ("Close", Gtk_Response_Close);
+      R := Run_Paused (D);
+      D.Destroy;
+   end M_Logbook;
+
    procedure M_End_Mission (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
    begin
@@ -1476,6 +1505,7 @@ package body Menus is
       Item (M, "_Plan a flight with ATC...", M_Plan_Flight'Access);
       Separator (M);
       Item (M, "_End mission", M_End_Mission'Access);
+      Item (M, "_Logbook...", M_Logbook'Access);
       Separator (M);
       declare
          type Text is access constant String;

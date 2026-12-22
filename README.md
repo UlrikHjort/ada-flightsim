@@ -248,6 +248,18 @@ first 15 minutes in the air). A red warning comes at the top of the screen.
 
 A failure comes back after R (reset); Missions → Failures: none clears it.
 
+### Logbook
+
+Every flight is written down by itself, from take-off to the full stop (or
+the crash): date, aircraft, from and to (the airport, or the position), time
+in the air, distance, highest altitude, landings, the sink rate at
+touchdown, and notes (a flight with ATC and its score, a failure, the
+Christmas tree formation). A flight cut short by a reset, another airport or
+another aircraft is kept as "not finished" if it was in the air for more
+than a minute. Missions → Logbook... shows the totals, the hours per
+aircraft and the flights, newest first. The file is
+`~/.config/ada-flightsim/logbook.csv` (`;`-separated), for a spreadsheet.
+
 ### Live air traffic
 
 Real aircraft around you, from the open ADS-B network at
@@ -474,6 +486,7 @@ src/
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
   autopilot.*     autopilot and autothrottle (HDG, LOC/NAV, ALT, V/S, G/S, speed)
   failures.*      engine failure, engine fire, hydraulics: arming, warnings, extinguisher
+  logbook.*       the pilot's logbook: flights detected and written, the report
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
   traffic_models.* procedural airliners, business jets, helicopters for traffic
   movers.*        vehicles moving along lanes (bridge, roads, sea routes), car following
@@ -523,7 +536,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.

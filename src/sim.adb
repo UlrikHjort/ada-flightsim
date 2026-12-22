@@ -60,6 +60,7 @@ with Movers;
 with Sea_Life;
 with Activity;
 with Failures;
+with Logbook;
 with Vehicle_Models;
 with Render_Ctx;   use Render_Ctx;
 
@@ -149,6 +150,7 @@ package body Sim is
       if not Known then
          H := Start_Elev;
       end if;
+      Logbook.Interrupt ("new start");
       Aircraft.Reset (Plane, Start_Lat, Start_Lon, H, Start_Hdg);
       Failures.Restart;                    --  all well again; what was armed is armed again
       Autopilot.Disengage;
@@ -316,6 +318,7 @@ package body Sim is
 
    function Set_Aircraft (Id : String) return String is
    begin
+      Logbook.Interrupt ("aircraft changed");
       Aircraft.Load_Model (To_String (Cfg.Data_Dir) & "/aircraft/" & Id & ".acf");
       Cfg.Aircraft_Id := To_Unbounded_String (Id);
       Autopilot.Disengage;
@@ -1114,6 +1117,7 @@ package body Sim is
       end if;
       if not Loading and then not Paused and then Dialogs_Open = 0 and then not Walking then
          Failures.Update (Dt * Sim_Rate, Plane);
+         Logbook.Update (Dt * Sim_Rate, Plane, To_String (Aircraft.Current.Name));
       end if;
       declare
          M : constant String := Failures.Take_Message;
@@ -1680,6 +1684,7 @@ package body Sim is
 
    procedure Shutdown is
    begin
+      Logbook.Interrupt ("simulator closed");
       Capture.Shutdown;
       Sound.Stop;
       Voice.Shutdown;
