@@ -48,8 +48,11 @@ package Atc_Flight is
 
    --  a new flight: the aircraft stands on runway Rwy_Ident of the departure
    --  airport (threshold Lat/Lon, runway heading Hdg); Aircraft_Id "b737" ...
+   --  Taxi: it stands on the apron instead, where Ground_Control.Start_Out
+   --  has put it, and the ground controller brings it to the runway
    procedure Start (Dep_Idx, Dest_Idx : Positive; Rwy_Ident : String;
-                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String; Wx : Wx_Scenario := Live);
+                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String; Wx : Wx_Scenario := Live;
+                    Taxi : Boolean := False);
    procedure Stop;
 
    --  each frame while Active
@@ -82,6 +85,9 @@ package Atc_Flight is
    function Facility_Name return String;
    function Own_Callsign return String;
    procedure Advise (Display, Spoken, Readback : String);
+
+   --  true from the start on the apron until lined up on the runway
+   function Taxiing_Out return Boolean;
 
    --  radio words: "flight level two five zero" / "three thousand feet",
    --  "FL250" / "3000 ft", and digits one by one ("22R" -> "two two right")

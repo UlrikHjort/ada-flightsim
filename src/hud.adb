@@ -47,6 +47,8 @@ with Atc_Flight;
 with Atc_Traffic;
 with Render_Ctx;
 with Geo;
+with Ground_Control;
+with Taxiways;
 with Airports; use type Airports.Navaid_Kind;
 with Sound;
 with Capture;
@@ -859,7 +861,7 @@ package body HUD is
       Map_In_Box (W - Side - 16.0,
                   (if Sim.Show_Panel and Aircraft.Current.Panel /= Aircraft.Hud
                    then H - Real'Min (230.0, H * 0.3) - Side - 12.0 else H - Side - 16.0),
-                  Side, Sim.Map_Range_NM);
+                  Side, Real'Max (Sim.Map_Range_NM, 1.0));
    end Moving_Map;
 
    --  the track flown: a point every 300 m (the last 600, about 180 km)
@@ -894,6 +896,185 @@ package body HUD is
    end Record_Trail;
 
    --  heading-up map in a square box: runways, navaids, NAV1 course, route, track, traffic, wind
+   --  taxiing: the airport's taxiways and names, runways, the route, heading up
+   procedure Ground_Map (X0, Y0, Side : Real) is
+      Ax    : constant Real := X0 + Side / 2.0;
+      Ay    : constant Real := Y0 + Side * 0.68;
+      Reach : constant := 650.0;                             --  m from the aircraft to the top
+      Scale : constant Real := Side * 0.62 / Reach;          --  px per metre
+      Net   : Taxiways.Network renames Ground_Control.Net.all;
+      R     : Taxiways.Route renames Ground_Control.Current_Route.all;
+      Hdg   : constant Real := Sim.Plane.Heading * Deg;
+      Px, Py : Real;
+
+      procedure Project (X, Y : Real; Sx, Sy : out Real) is
+         Dx : constant Real := X - Px;
+         Dy : constant Real := Y - Py;
+      begin
+         Sx := Ax + (Dx * Cos (Hdg) - Dy * Sin (Hdg)) * Scale;
+         Sy := Ay - (Dx * Sin (Hdg) + Dy * Cos (Hdg)) * Scale;
+      end Project;
+      function Near (X, Y : Real) return Boolean is (abs (X - Px) < 1_500.0 and then abs (Y - Py) < 1_500.0);
+      function Visible (X, Y : Real) return Boolean is
+        (X > X0 + 8.0 and then X < X0 + Side - 14.0 and then Y > Y0 + 28.0 and then Y < Y0 + Side - 24.0);
+
+      procedure Route_Part (D1, D2 : Real) is
+         X, Y, Dir, Sx, Sy : Real;
+         D : Real := D1;
+      begin
+         if D2 <= D1 then
+            return;
+         end if;
+         Taxiways.Along (R, D1, X, Y, Dir);
+         Project (X, Y, Sx, Sy);
+         Move (Sx, Sy);
+         while D < D2 loop
+            D := Real'Min (D + 6.0, D2);
+            Taxiways.Along (R, D, X, Y, Dir);
+            Project (X, Y, Sx, Sy);
+            Line (Sx, Sy);
+         end loop;
+         Stroke (Cr);
+      end Route_Part;
+
+      type Label is record
+         Name : Unbounded_String;
+         X, Y : Real := 0.0;
+         D    : Real := 1.0E9;
+      end record;
+      Labels : array (1 .. 40) of Label;       --  each name once, where it is nearest
+      N_Labels : Natural := 0;
+      Sx, Sy, Tx, Ty : Real;
+   begin
+      Taxiways.To_Local (Net, Sim.Plane.Lat, Sim.Plane.Lon, Px, Py);
+      Color (0.02, 0.05, 0.08, 0.9);
+      Rect (X0, Y0, Side, Side);
+      Fill (Cr);
+      Save (Cr);
+      Rect (X0, Y0, Side, Side);
+      Clip (Cr);
+      Color (0.38, 0.42, 0.48);
+      for St of Net.Strips loop
+         Width (Real'Max (3.0, St.Width * Scale));
+         Project (St.X1, St.Y1, Sx, Sy);
+         Project (St.X2, St.Y2, Tx, Ty);
+         Move (Sx, Sy);
+         Line (Tx, Ty);
+         Stroke (Cr);
+      end loop;
+      Color (0.25, 0.42, 0.6);
+      Width (2.0);
+      for E of Net.Edges loop
+         declare
+            A : Taxiways.Node renames Net.Nodes (E.A);
+            B : Taxiways.Node renames Net.Nodes (E.B);
+         begin
+            if Near (A.X, A.Y) then
+               Project (A.X, A.Y, Sx, Sy);
+               Project (B.X, B.Y, Tx, Ty);
+               Move (Sx, Sy);
+               Line (Tx, Ty);
+               if Length (E.Name) in 1 .. 4 and then Visible (0.5 * (Sx + Tx), 0.5 * (Sy + Ty)) then
+                  declare
+                     D : constant Real := abs (0.5 * (A.X + B.X) - Px) + abs (0.5 * (A.Y + B.Y) - Py);
+                     K : Natural := 0;
+                  begin
+                     for J in 1 .. N_Labels loop
+                        if Labels (J).Name = E.Name then
+                           K := J;
+                        end if;
+                     end loop;
+                     if K = 0 and then N_Labels < Labels'Last then
+                        N_Labels := N_Labels + 1;
+                        K := N_Labels;
+                        Labels (K).Name := E.Name;
+                     end if;
+                     if K /= 0 and then D < Labels (K).D then
+                        Labels (K).X := 0.5 * (Sx + Tx);
+                        Labels (K).Y := 0.5 * (Sy + Ty);
+                        Labels (K).D := D;
+                     end if;
+                  end;
+               end if;
+            end if;
+         end;
+      end loop;
+      Stroke (Cr);
+      if Ground_Control.Shown then
+         declare
+            Limit : constant Real := Ground_Control.Cleared_To;
+            X, Y, Dir : Real;
+         begin
+            Color (0.75, 0.6, 0.15);                         --  not cleared yet
+            Width (2.5);
+            Route_Part (Limit, Taxiways.Length (R));
+            Color (0.15, 1.0, 0.35);
+            Width (4.0);
+            Route_Part (Ground_Control.Progress, Limit);
+            if Limit < Taxiways.Length (R) - 1.0 then
+               Taxiways.Along (R, Limit, X, Y, Dir);
+               Dir := Dir * Deg;
+               Color (1.0, 0.15, 0.1);
+               Width (4.0);
+               Project (X - 28.0 * Cos (Dir), Y + 28.0 * Sin (Dir), Sx, Sy);
+               Project (X + 28.0 * Cos (Dir), Y - 28.0 * Sin (Dir), Tx, Ty);
+               Move (Sx, Sy);
+               Line (Tx, Ty);
+               Stroke (Cr);
+            end if;
+         end;
+      end if;
+      Font (11.0, True, True);
+      for K in 1 .. N_Labels loop
+         Color (0.02, 0.05, 0.08, 0.8);
+         Rect (Labels (K).X - 2.0, Labels (K).Y - 10.0, Text_Width (To_String (Labels (K).Name)) + 4.0, 13.0);
+         Fill (Cr);
+         Color (1.0, 0.85, 0.2);
+         Text (Labels (K).X, Labels (K).Y, To_String (Labels (K).Name));
+      end loop;
+      for St of Net.Strips loop
+         for E in 1 .. 2 loop
+            if E = 1 then
+               Project (St.X1, St.Y1, Sx, Sy);
+            else
+               Project (St.X2, St.Y2, Sx, Sy);
+            end if;
+            if Visible (Sx, Sy) then
+               Color (1.0, 1.0, 1.0);
+               Text (Sx + 6.0, Sy - 4.0, To_String (if E = 1 then St.Le else St.He));
+            end if;
+         end loop;
+      end loop;
+      Restore (Cr);
+      --  own aircraft
+      Color (1.0, 0.85, 0.1);
+      Move (Ax, Ay - 9.0);
+      Line (Ax - 6.0, Ay + 7.0);
+      Line (Ax + 6.0, Ay + 7.0);
+      Close_Path (Cr);
+      Fill (Cr);
+      Color (0.4, 0.55, 0.7);
+      Width (1.5);
+      Rect (X0, Y0, Side, Side);
+      Stroke (Cr);
+      Font (12.0, True, True);
+      Color (0.9, 0.95, 1.0);
+      Text (X0 + 8.0, Y0 + 18.0, "GROUND  GS " & I (Sim.Plane.GS_Kt));
+      if Ground_Control.Shown then
+         declare
+            Words : constant String := Ground_Control.Guidance;
+         begin
+            Font (11.0, True, True);
+            Font (Real'Max (6.0, 11.0 * Real'Min (1.0, (Side - 16.0) / Real'Max (Text_Width (Words), 1.0))), True, True);
+            Color (0.4, 1.0, 0.55);
+            Text (X0 + 8.0, Y0 + Side - 9.0, Words);
+         end;
+      end if;
+   end Ground_Map;
+
+   function On_Ground_Map return Boolean is
+     (Ground_Control."/=" (Ground_Control.Net, null) and then Sim.Plane.On_Ground);
+
    procedure Map_In_Box (X0, Y0, Side, Rng : Real) is
       Ax    : constant Real := X0 + Side / 2.0;
       Ay    : constant Real := Y0 + Side * 0.68;
@@ -911,6 +1092,10 @@ package body HUD is
         (X > X0 + 4.0 and then X < X0 + Side - 4.0 and then Y > Y0 + 4.0 and then Y < Y0 + Side - 4.0);
       Box_Deg : constant Real := Rng * 1852.0 * 1.6 / 111_000.0;
    begin
+      if On_Ground_Map then
+         Ground_Map (X0, Y0, Side);
+         return;
+      end if;
       Color (0.02, 0.05, 0.08, 0.85);
       Rect (X0, Y0, Side, Side);
       Fill (Cr);
@@ -1808,7 +1993,7 @@ package body HUD is
             end;
          end;
       end if;
-      if Sim.Map_Range_NM > 0.0 and then not Sim.Walking
+      if (Sim.Map_Range_NM > 0.0 or else On_Ground_Map) and then not Sim.Walking
         and then not (Aircraft.Current.Panel = Aircraft.Glass and then Sim.Show_Panel)
       then
          Moving_Map (W, H);

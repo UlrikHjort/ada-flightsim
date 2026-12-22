@@ -250,6 +250,25 @@ the departure airport; "Use real time" in the menu sets it back to now.
 * **The gauges** of the six-pack panel are lit dim and red in the dark.
 * **The logbook** notes a night landing.
 
+### Taxiing with ground control
+
+A flight with ATC starts on the apron. Read back the clearance (Enter), and
+Enter again asks for taxi. The ground controller gives a route with the real
+taxiway names ("runway 22R via L, Z, A, A1, hold short of runway 12/30").
+Green lights show the way as far as you are cleared, and a red bar where to
+stop: reading back "cross runway" or "line up and wait" turns it green.
+Entering a runway without that is a runway incursion and costs 10 points.
+The moving map shows the taxiways, the route and the next turn. Miss a turn
+and you get a new route. Taxi at 20 kt or so, 10 in the turns; the rudder
+steers the nosewheel, sharply when slow. After the landing you are taken to
+the apron in the same way.
+
+The taxiways, their names and the aprons are from OpenStreetMap; the stand and
+the holding points are worked out from them, and are not the real ones. At an airport
+without taxiways on the map, with `--no-osm` and in the helicopter, the
+flight starts on the runway. Missions → Flights with ATC: start on the apron
+or on the runway chooses; so does the planning dialog.
+
 ### Landing challenge
 
 Missions → Landing challenge... has ten approaches, from a calm morning at
@@ -530,6 +549,9 @@ src/
   nav.*           VOR / NDB / synthetic ILS, NAV1 and ADF radios, needle and DME maths
   autopilot.*     autopilot and autothrottle (HDG, LOC/NAV, ALT, V/S, G/S, speed)
   failures.*      engine failure, engine fire, hydraulics: arming, warnings, extinguisher
+  taxiways.*      taxiway network from the map tiles, routes, holding points
+  ground_control.* taxi route followed, runway crossings, incursions, new routes
+  taxi_lights.*   green lights along the route, red stop bar
   landing_challenge.* the landing challenges: approaches, score, best scores
   logbook.*       the pilot's logbook: flights detected and written, the report
   traffic.*       live air traffic (ADS-B from adsb.lol): polling task, dead reckoning, drawing
@@ -581,7 +603,7 @@ Design choices made with the whole world in mind:
 
 ```sh
 gprbuild -P tests/tests.gpr
-./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test && ./bin/landing_test /tmp/landing-test.cfg
+./bin/fdm_test && ./bin/metar_test && ./bin/mvt_test && ./bin/nav_test && ./bin/cloud_test && ./bin/advent_test && ./bin/traffic_test && ./bin/ap_test && ./bin/route_test && ./bin/atc_test && ./bin/failure_test && ./bin/logbook_test /tmp/logbook-test.csv && ./bin/night_test && ./bin/landing_test /tmp/landing-test.cfg && ./bin/taxi_test
 ```
 
 `mvt_test` downloads one OpenStreetMap vector tile into `cache/` the first time.

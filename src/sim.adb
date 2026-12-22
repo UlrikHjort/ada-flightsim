@@ -29,6 +29,7 @@ with Ada.Numerics.Long_Elementary_Functions; use Ada.Numerics.Long_Elementary_Fu
 with Ada.Characters.Handling;
 with Ada.Strings.Fixed;
 with Ada.Exceptions;
+with Ada.Calendar;
 with Aircraft; use type Aircraft.Engine_Kind;
 with Gdk.Types.Keysyms; use Gdk.Types.Keysyms;
 with GL;           use GL;
@@ -36,6 +37,8 @@ with Interfaces.C; use type Interfaces.C.unsigned;
 with System;
 use type Gdk.Types.Gdk_Key_Type;
 with Geo;
+with Ground_Control;
+with Taxi_Lights;
 with Net;
 with Airports;
 with Terrain;
@@ -484,6 +487,7 @@ package body Sim is
       Traffic.Init_GL;
       Vehicle_Models.Init_GL;
       Vector_Tiles.Init_GL;
+      Taxi_Lights.Init_GL;
       Precip.Init_GL;
       HUD_Layer.Init_GL;
    end Init_GL;
@@ -833,14 +837,56 @@ package body Sim is
       end if;
    end Show_Fog;
 
+   function Taxi_Wanted return Boolean is
+     (Taxi_Flights and then Aircraft."/=" (Aircraft.Current.Engine, Aircraft.Turboshaft));
+
+   --  while the scenery loads: read the taxiways of the departure airport
+   --  as well; True while that is under way
+   function Taxiways_Loading return Boolean is
+      use type Ground_Control.Load_State;
+      Dep : Natural := 0;
+   begin
+      if Pending_Flight then
+         Dep := Flight_Dep;
+      elsif Length (Cfg.Mission) = 9 and then Element (Cfg.Mission, 5) = '-' then
+         Dep := Airports.Find (Slice (Cfg.Mission, 1, 4));
+      end if;
+      if Dep = 0 or else not Taxi_Wanted then
+         return False;
+      end if;
+      Ground_Control.Request (Dep);
+      return Ground_Control.State (Dep) = Ground_Control.Waiting;
+   end Taxiways_Loading;
+
    procedure Begin_Flight is
    begin
       if Flight_Dep = 0 or else Flight_Dest = 0 then
          return;
       end if;
-      Place_At_Start;
-      Atc_Flight.Start (Flight_Dep, Flight_Dest, To_String (Start_Rwy), Start_Lat, Start_Lon, Start_Hdg,
-                        To_String (Cfg.Aircraft_Id), Flight_Wx);
+      declare
+         Rwy_Lat : constant Real := Start_Lat;
+         Rwy_Lon : constant Real := Start_Lon;
+         Rwy_Hdg : constant Real := Start_Hdg;
+         Lat, Lon, Hdg : Real;
+         Seed : constant Natural := Natural (Ada.Calendar.Seconds (Ada.Calendar.Clock));
+         Taxi : constant Boolean := Taxi_Wanted
+           and then Ground_Control.Start_Out (Flight_Dep, To_String (Start_Rwy), Seed, Lat, Lon, Hdg);
+      begin
+         if Taxi then                      --  on the apron; the runway stays the start of the route
+            Start_Lat := Lat;
+            Start_Lon := Lon;
+            Start_Hdg := Hdg;
+         end if;
+         Place_At_Start;
+         Start_Lat := Rwy_Lat;
+         Start_Lon := Rwy_Lon;
+         Start_Hdg := Rwy_Hdg;
+         Atc_Flight.Start (Flight_Dep, Flight_Dest, To_String (Start_Rwy), Start_Lat, Start_Lon, Start_Hdg,
+                           To_String (Cfg.Aircraft_Id), Flight_Wx, Taxi);
+         if Shot_Mode then
+            Ground_Control.Shown := True;       --  recordings: nobody there to ask for it
+         end if;
+      end;
       Atc_Traffic.Reset;
       Nav.NAV1 := (others => <>);
       Flash ("Flight to " & To_String (Airports.All_Airports (Flight_Dest).Name)
@@ -1133,7 +1179,9 @@ package body Sim is
 
       if Loading then
          Load_Time := Load_Time + Dt;
-         if Terrain.Detail_At (Plane.Lat, Plane.Lon) >= 13
+         if Taxiways_Loading and then Load_Time < 30.0 then
+            null;
+         elsif Terrain.Detail_At (Plane.Lat, Plane.Lon) >= 13
            or else (Load_Time > 45.0 and then Terrain.Detail_At (Plane.Lat, Plane.Lon) > 0)
            or else Load_Time > 90.0
          then
@@ -1587,6 +1635,7 @@ package body Sim is
                Vector_Tiles.Draw_Lights;
                Traffic.Draw_Lights;
                Formation.Draw_Lights;
+               Taxi_Lights.Draw;
                Movers.Draw_Lights (Near => Pass = 2);
                Sky.Draw_Clouds (Wx, G.Lat, G.Lon, G.Alt);
                if Pass = 2 then

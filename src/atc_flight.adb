@@ -30,6 +30,7 @@ with Airports;
 with Failures;  use type Failures.Kind;
 with Autopilot;
 with Geo;
+with Ground_Control;
 with Math3D;     use Math3D;
 with Nav;
 with Voice;
@@ -90,6 +91,17 @@ package body Atc_Flight is
       end loop;
       return To_String (R);
    end Spell;
+
+   --  "12/30" -> "one two, three zero"
+   function Spell_Runways (S : String) return String is
+   begin
+      for K in S'Range loop
+         if S (K) = '/' then
+            return Spell (S (S'First .. K - 1)) & ", " & Spell (S (K + 1 .. S'Last));
+         end if;
+      end loop;
+      return Spell (S);
+   end Spell_Runways;
 
    function Three (H : Real) return String is       --  "245", to 5 degrees
       N : constant Natural := (Natural (Real'Rounding (Wrap360 (H) / 5.0)) * 5) mod 360;
@@ -222,7 +234,7 @@ package body Atc_Flight is
       end if;
    end Add_Point;
 
-   type Phase_Kind is (Ground, Climb_Out, Enroute, Descent, Approach, Final, Landed, Crashed);
+   type Phase_Kind is (Taxi_Out, Ground, Climb_Out, Enroute, Descent, Approach, Final, Landed, Crashed);
    Phase : Phase_Kind := Ground;
 
    Dep_I, Dest_I : Positive := 1;
@@ -244,6 +256,7 @@ package body Atc_Flight is
    Cur_Lat, Cur_Lon, Cur_Alt_Ft, Cur_Kt, Cur_Hdg : Real := 0.0;
    Cur_Ground    : Boolean := True;
    Cur_Target_Kt : Real := 0.0;
+   Cur_Kt_Ground : Real := 0.0;      --  ground speed
 
    --  controller memory
    Clock, Since_Call, Takeoff_T : Real := 0.0;
@@ -251,7 +264,7 @@ package body Atc_Flight is
    Handoff_Wait  : Real := -1.0;      --  seconds until the next controller answers
    Info_Band     : Integer := -1;
    Off_Hdg_T, Off_Alt_T, Off_Spd_T : Real := 0.0;
-   Corrections, Go_Arounds : Natural := 0;
+   Corrections, Go_Arounds, Taxi_Incursions : Natural := 0;
 
    --  the landing
    Touched       : Boolean := False;
@@ -270,12 +283,14 @@ package body Atc_Flight is
    Clearance_Read : Boolean := False;
 
    --  requests: chosen with Tab, sent with Enter
-   type Request is (Req_None, Req_Mayday, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway, Req_Divert, Req_Anyway);
+   type Request is (Req_None, Req_Taxi, Req_Mayday, Req_Descent, Req_Direct, Req_Higher, Req_Lower, Req_Runway, Req_Divert, Req_Anyway);
 
    --  below minimums at the destination: the decision (divert or try), and the diversion
    Decision_Pending, Decision_Said, Approach_Anyway, Diverted, Said_Wind : Boolean := False;
    Decision_Wait : Real := 0.0;
    Alt_I, Alt_For : Natural := 0;     --  the alternate, for which destination
+   Clear_On_RB : Boolean := False;      --  the runway ahead is cleared once the clearance is read back
+   Taxi_Cleared, Told_Wait : Boolean := False;      --  taxiing out: may go; told not to go yet
    Emergency : Boolean := False;      --  mayday declared: priority, no corrections
    Chosen_Req : Request := Req_None;
    Reply_To   : Request := Req_None;     --  sent, the answer still to come
@@ -287,6 +302,7 @@ package body Atc_Flight is
       Voice.Say (Spoken);
       Since_Call := 0.0;
       Pending_RB := To_Unbounded_String (Readback);
+      Clear_On_RB := False;
       RB_Wait := 0.0;
       RB_Asked := 0;
    end Call;
@@ -587,6 +603,7 @@ package body Atc_Flight is
       Lat, Lon, Elev, Hdg : Real;
       Chosen : Unbounded_String;
    begin
+      Ground_Control.Request (Dest_I);             --  its taxiways, for after the landing
       Airports.Runway_Start (Dest_I, Runway, Land_Wx.Wind_From, Lat, Lon, Elev, Hdg, Chosen);
       Thr_Lat := Lat;
       Thr_Lon := Lon;
@@ -702,7 +719,8 @@ package body Atc_Flight is
 
    ------------------------------------------------------------------
    procedure Start (Dep_Idx, Dest_Idx : Positive; Rwy_Ident : String;
-                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String; Wx : Wx_Scenario := Live) is
+                    Lat, Lon, Hdg : Long_Float; Aircraft_Id : String; Wx : Wx_Scenario := Live;
+                    Taxi : Boolean := False) is
       pragma Unreferenced (Hdg);
    begin
       Dep_I := Dep_Idx;
@@ -731,7 +749,12 @@ package body Atc_Flight is
          Squawk := U ((1 => Character'Val (49 + Integer'Min (5, Integer (Real'Floor
                          (Real (Ada.Numerics.Float_Random.Random (Gen)) * 6.0))))) & Oct & Oct & Oct);
       end;
-      Phase := Ground;
+      Phase := (if Taxi then Taxi_Out else Ground);
+      if not Taxi then
+         Ground_Control.Stop;
+      end if;
+      Taxi_Cleared := False;
+      Told_Wait := False;
       Approach_Built := False;
       Cleared_App := False;
       Clock := 0.0;
@@ -749,6 +772,7 @@ package body Atc_Flight is
       Off_Alt_T := 0.0;
       Off_Spd_T := 0.0;
       Corrections := 0;
+      Taxi_Incursions := 0;
       Go_Arounds := 0;
       Touched := False;
       Score := 0;
@@ -807,6 +831,7 @@ package body Atc_Flight is
    procedure Stop is
    begin
       Active := False;
+      Ground_Control.Stop;
    end Stop;
 
    ------------------------------------------------------------------
@@ -1033,6 +1058,7 @@ package body Atc_Flight is
    function Possible (R : Request) return Boolean is
      (case R is
          when Req_None    => True,
+         when Req_Taxi    => Phase = Taxi_Out and then Said_Clearance and then not Taxi_Cleared,
          when Req_Descent => Phase = Enroute,
          when Req_Direct  => Phase in Climb_Out .. Enroute and then Target < N_Pts
                                and then Pts (Target).Kind = Fix,
@@ -1048,6 +1074,7 @@ package body Atc_Flight is
    function Req_Shown (R : Request) return String is
      (case R is
          when Req_None    => "",
+         when Req_Taxi    => "taxi",
          when Req_Descent => "descent",
          when Req_Direct  => "direct " & To_String (Pts (Integer'Min (Target + 1, N_Pts)).Ident),
          when Req_Higher  => "higher, " & Alt_Shown (Higher_Level),
@@ -1060,6 +1087,7 @@ package body Atc_Flight is
    function Req_Said (R : Request) return String is
      (case R is
          when Req_None    => "",
+         when Req_Taxi    => "taxi",
          when Req_Descent => "descent",
          when Req_Direct  => "direct " & To_String (Pts (Integer'Min (Target + 1, N_Pts)).Name),
          when Req_Higher  => Alt_Said (Higher_Level),
@@ -1072,11 +1100,29 @@ package body Atc_Flight is
    --  the controller you are talking to now
    function Facility return String is
      (case Phase is
+         when Taxi_Out => Place (Dep) & " ground",
+         when Landed => Place (Dest) & " ground",
          when Ground | Climb_Out => Place (Dep) & (if Phase = Ground then " tower" else " departure"),
          when Enroute => (if Said_Handoff then Control_Name (To_String (Dep.Country))
                           else Place (Dep) & " departure"),
          when Descent | Approach => Place (Dest) & " approach",
          when others => Place (Dest) & " tower");
+
+   --  the ground controller's route: "Taxi to ... via K, M"
+   procedure Taxi_Route (Display, Spoken, Readback : String) is
+      Shown  : constant String := Ground_Control.Via_Shown;
+      Said   : constant String := Ground_Control.Via_Said;
+      Cross  : constant String := Ground_Control.Next_Runway;
+      Hold   : constant Boolean := (for some C of Cross => C = '/');       --  a runway to cross on the way
+   begin
+      Call (Place (if Phase = Taxi_Out then Dep else Dest) & " ground: " & Display
+            & (if Shown /= "" then " via " & Shown else ", follow the green lights")
+            & (if Hold then ", hold short of runway " & Cross else ""),
+            CS & ", " & Spoken & (if Said /= "" then " via " & Said else ", follow the greens")
+            & (if Hold then ". Hold short of runway " & Spell_Runways (Cross) else "") & ".",
+            Readback & (if Said /= "" then " via " & Said else ", following the greens")
+            & (if Hold then ", holding short of runway " & Spell_Runways (Cross) else ""));
+   end Taxi_Route;
 
    procedure Answer (R : Request; P : Aircraft.State) is
       procedure Mayday is
@@ -1104,6 +1150,12 @@ package body Atc_Flight is
          return;                           --  too late: things have moved on
       end if;
       case R is
+         when Req_Taxi =>
+            Taxi_Cleared := True;
+            Ground_Control.Shown := True;
+            Taxi_Route ("Taxi to holding point runway " & To_String (Dep_Rwy),
+                        "taxi to holding point runway " & Spell (To_String (Dep_Rwy)),
+                        "Taxi to holding point runway " & Spell (To_String (Dep_Rwy)));
          when Req_Descent =>
             declare
                Early : constant Real := Remaining - Descent_Dist (P);
@@ -1169,12 +1221,18 @@ package body Atc_Flight is
 
    procedure Talk is
    begin
-      if not Active or else Phase in Landed | Crashed then
+      if not Active or else Phase = Crashed
+        or else (Phase = Landed and then Ground_Control."=" (Ground_Control.Active, Ground_Control.Off))
+      then
          return;
       end if;
       if Length (Pending_RB) > 0 then
          Voice.Say (To_String (Pending_RB) & ", " & CS & ".", Voice.Pilot);
          Msg := "You: " & Pending_RB;
+         if Clear_On_RB then
+            Clear_On_RB := False;
+            Ground_Control.Clear_Next;
+         end if;
          if Phase = Ground and then Said_Clearance and then not Said_Takeoff then
             Clearance_Read := True;
          end if;
@@ -1208,15 +1266,9 @@ package body Atc_Flight is
    ------------------------------------------------------------------
    --  the controller: clearances, hand-offs and corrections
    ------------------------------------------------------------------
-   procedure Controller (P : Aircraft.State; Dt : Real) is
-      Alt_P : constant Real := P.Alt / 0.3048;
-      Steer : constant Real := Steer_Heading;
-      Turn  : constant Real := Wrap180 (Steer - P.Heading);
-      Side  : constant String := (if Turn < 0.0 then "left" else "right");
-      VS    : constant Real := -P.V_NED.Z * 196.85;
+   --  waiting for a read-back: ask for it (twice), then give up; True when it has just asked
+   function Asked_Read_Back (Dt : Real) return Boolean is
    begin
-      Since_Call := Since_Call + Dt;
-      --  waiting for a read-back: ask for it (twice), then give up
       if Length (Pending_RB) > 0 and then not Voice.Busy then
          RB_Wait := RB_Wait + Dt;
          if RB_Wait > 15.0 and then Since_Call > 8.0 then
@@ -1227,10 +1279,87 @@ package body Atc_Flight is
                Since_Call := 0.0;
                Msg := U ("ATC waits for your read-back: Enter");
                Voice.Say (CS & ", read back.");
-               return;
+               return True;
             end if;
             Pending_RB := Null_Unbounded_String;
+            if Clear_On_RB then                  --  never mind: do not block the taxiway
+               Clear_On_RB := False;
+               Ground_Control.Clear_Next;
+            end if;
          end if;
+      end if;
+      return False;
+   end Asked_Read_Back;
+
+   --  Taxiing, out and in: what the ground controller says to what happens
+   procedure Taxi_Control (P : Aircraft.State; Dt : Real) is
+      Out_Bound : constant Boolean := Phase = Taxi_Out;
+      Ev : Ground_Control.Event;
+   begin
+      if Out_Bound and then not Taxi_Cleared then
+         if P.GS_Kt > 4.0 and then not Told_Wait then
+            Told_Wait := True;
+            Call ("Hold position: you are not cleared to taxi yet", CS & ", hold position.");
+         end if;
+         return;
+      elsif Since_Call < 3.0 or else Voice.Busy then
+         Ground_Control.Update (Dt, P);          --  the events wait for a free radio
+         return;
+      end if;
+      Ground_Control.Update (Dt, P);
+      Ev := Ground_Control.Take_Event;
+      declare
+         Rw : constant String := Ground_Control.Next_Runway;
+      begin
+         case Ev is
+            when Ground_Control.None =>
+               null;
+            when Ground_Control.Near_Crossing =>
+               Call ("Cross runway " & Rw & ", " & Wind_Shown,
+                     CS & ", cross runway " & Spell_Runways (Rw) & ".",
+                     "Crossing runway " & Spell_Runways (Rw));
+               Clear_On_RB := True;
+            when Ground_Control.Near_Hold =>
+               Call (Place (Dep) & " tower: line up and wait, runway " & Rw,
+                     CS & ", " & Place (Dep) & " tower, runway " & Spell (Rw) & ", line up and wait.",
+                     "Runway " & Spell (Rw) & ", line up and wait");
+               Clear_On_RB := True;
+            when Ground_Control.Incursion =>
+               Ground_Control.Clear_Next;        --  too late to stop: get off it again
+               Call ("RUNWAY INCURSION: you entered runway " & Rw & " without a clearance",
+                     CS & ", you have entered runway " & Spell_Runways (Rw) & " without a clearance. "
+                     & (if Out_Bound and then (for all C of Rw => C /= '/') then "Line up and wait."
+                        else "Vacate it without delay."));
+            when Ground_Control.Off_Route =>
+               if Ground_Control.New_Route (P) then
+                  Taxi_Route ("New route: " & (if Out_Bound then "runway " & To_String (Dep_Rwy) else "to the apron"),
+                              "you have left the route. Continue to "
+                              & (if Out_Bound then "runway " & Spell (To_String (Dep_Rwy)) else "the apron"),
+                              "Continue to " & (if Out_Bound then "runway " & Spell (To_String (Dep_Rwy)) else "the apron"));
+               end if;
+            when Ground_Control.Too_Fast =>
+               Msg := U ("Too fast: taxi at 30 kt at most, 10 in the turns");
+            when Ground_Control.Lined_Up =>
+               Phase := Ground;                  --  the take-off clearance comes next
+               Clearance_Read := True;
+               Ground_Control.Stop;
+            when Ground_Control.Parked =>
+               Ground_Control.Stop;
+               Msg := U ("Parked at " & Place (Dest) & ". Set the parking brake: the flight is over");
+         end case;
+      end;
+   end Taxi_Control;
+
+   procedure Controller (P : Aircraft.State; Dt : Real) is
+      Alt_P : constant Real := P.Alt / 0.3048;
+      Steer : constant Real := Steer_Heading;
+      Turn  : constant Real := Wrap180 (Steer - P.Heading);
+      Side  : constant String := (if Turn < 0.0 then "left" else "right");
+      VS    : constant Real := -P.V_NED.Z * 196.85;
+   begin
+      Since_Call := Since_Call + Dt;
+      if Asked_Read_Back (Dt) then
+         return;
       end if;
       --  the answer to a request, a few seconds after it
       if Reply_To /= Req_None then
@@ -1269,8 +1398,16 @@ package body Atc_Flight is
             end if;
          end if;
       end if;
+      if Phase = Taxi_Out then
+         Taxi_Control (P, Dt);
+         if Chosen_Req = Req_None and then Reply_To = Req_None and then Length (Pending_RB) = 0
+           and then Possible (Req_Taxi)
+         then
+            Chosen_Req := Req_Taxi;              --  the next thing to say: Enter sends it
+         end if;
+      end if;
       case Phase is
-         when Ground =>
+         when Taxi_Out | Ground =>
             if not Said_Clearance and then Clock > 3.0 then
                Said_Clearance := True;
                Call (Place (Dep) & " delivery: " & To_String (Prof.Callsign) & " cleared to "
@@ -1282,7 +1419,7 @@ package body Atc_Flight is
             "Cleared to " & Place (Dest) & " " & Via_Said & ", runway " & Spell (To_String (Dep_Rwy))
             & ", climb " & Alt_Said (Initial_Ft) & ", squawk " & Spell (To_String (Squawk)));
                Clearance_Read := False;
-            elsif Said_Clearance and then not Said_Takeoff and then Clock > 16.0 and then Since_Call > 5.0
+            elsif Phase = Ground and then Said_Clearance and then not Said_Takeoff and then Clock > 16.0 and then Since_Call > 5.0
               and then (Clearance_Read or else Clock > 45.0)
             then
                Said_Takeoff := True;
@@ -1469,12 +1606,19 @@ package body Atc_Flight is
             Pts_Lost := Pts_Lost + (if abs Td_Cross > 15.0 then 20 elsif abs Td_Cross > 7.0 then 8 else 0);
             Pts_Lost := Pts_Lost + (if Td_Along < 100.0 or else Td_Along > 900.0 then 15 else 0);
             if not Emergency then
-               Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds + 3 * Missed_RB;
+               Pts_Lost := Pts_Lost + 5 * Corrections + 10 * Go_Arounds + 3 * Missed_RB + 10 * Taxi_Incursions;
             end if;
             Score := Integer'Max (0, 100 - Pts_Lost);
          end;
-         Call ("Landed at " & Place (Dest) & ". Score" & Score'Image & "/100",
-               CS & ", welcome to " & Place (Dest) & ". Vacate the runway when able, taxi to the apron.");
+         if not Prof.Heli and then Ground_Control.Start_In (Dest_I, P) then
+            Taxi_Route ("Landed at " & Place (Dest) & ", score" & Score'Image
+                        & "/100. Vacate the runway, taxi to the apron",
+                        "welcome to " & Place (Dest) & ". Vacate the runway and taxi to the apron",
+                        "Taxi to the apron");
+         else
+            Call ("Landed at " & Place (Dest) & ". Score" & Score'Image & "/100",
+                  CS & ", welcome to " & Place (Dest) & ". Vacate the runway when able, taxi to the apron.");
+         end if;
       elsif not Touched and then not P.On_Ground and then Along > 1_500.0 and then abs Cross < 1_500.0
         and then P.AGL < 300.0 and then Cleared_App
       then
@@ -1493,6 +1637,7 @@ package body Atc_Flight is
       Cur_Lon := P.Lon;
       Cur_Alt_Ft := P.Alt / 0.3048;
       Cur_Kt := P.IAS_Kt;
+      Cur_Kt_Ground := P.GS_Kt;
       Cur_Hdg := P.Heading;
       Cur_Ground := P.On_Ground;
       Cur_Target_Kt := Target_Kt (P);
@@ -1504,9 +1649,17 @@ package body Atc_Flight is
          return;
       end if;
       if Phase = Landed then
+         if Ground_Control."/=" (Ground_Control.Active, Ground_Control.Off) then
+            Since_Call := Since_Call + Dt;
+            if not Asked_Read_Back (Dt) then
+               Taxi_Control (P, Dt);
+            end if;
+         end if;
          return;
       end if;
-      if Phase = Ground and then not P.On_Ground and then P.AGL > 5.0 then
+      if Phase in Taxi_Out | Ground and then not P.On_Ground and then P.AGL > 5.0 then
+         Taxi_Incursions := Ground_Control.Incursions + (if Phase = Taxi_Out then 1 else 0);
+         Ground_Control.Stop;
          Phase := Climb_Out;
          Takeoff_T := Clock;
          Said_Clearance := True;
@@ -1548,6 +1701,8 @@ package body Atc_Flight is
          when 1 =>
             return Head &
               (case Phase is
+                  when Taxi_Out  => (if Taxi_Cleared then "taxi to runway " & To_String (Dep_Rwy)
+                                     else "on the apron, " & (if Said_Clearance then "ask for taxi" else "wait for the clearance")),
                   when Ground    => (if Said_Takeoff then "cleared for take-off, runway " & To_String (Dep_Rwy)
                                      else "on runway " & To_String (Dep_Rwy) & ", wait for the clearance"),
                   when Climb_Out => "take-off",
@@ -1567,7 +1722,10 @@ package body Atc_Flight is
                     & I (Td_Along) & " m past the threshold";
                when Crashed =>
                   return "R starts the flight again, Missions > End mission stops";
-               when Ground =>
+               when Taxi_Out | Ground =>
+                  if Phase = Taxi_Out and then Taxi_Cleared then
+                     return Ground_Control.Guidance;
+                  end if;
                   return "Route: " & (if N_Pts > 2 then To_String (Pts (2).Ident) & " ... " else "")
                     & To_String (Dest.Ident) & ", " & Km (Remaining) & " km at " & Alt_Shown (Cruise_Ft)
                     & "   (F4 repeats the last call)";
@@ -1590,7 +1748,11 @@ package body Atc_Flight is
                     & Score'Image & "/100.  R flies it again";
                when Crashed =>
                   return "";
-               when Ground =>
+               when Taxi_Out | Ground =>
+                  if Phase = Taxi_Out and then Taxi_Cleared then
+                     return (if Ground_Control.Via_Shown /= "" then "Via " & Ground_Control.Via_Shown & "   " else "")
+                       & "(follow the green lights, " & I (Cur_Kt_Ground) & " kt)";
+                  end if;
                   return (if Said_Clearance then "Cleared " & Alt_Shown (Initial_Ft) & ", squawk "
                           & To_String (Squawk) else "Wait for the clearance");
                when others =>
@@ -1598,7 +1760,10 @@ package body Atc_Flight is
                     & " kt      now " & I (Round100 (Cur_Alt_Ft)) & " ft, " & I (Cur_Kt) & " kt";
             end case;
          when 4 =>
-            if Phase in Landed | Crashed then
+            if Phase = Landed and then Ground_Control.Guidance /= "" then
+               return "Taxi: " & Ground_Control.Guidance
+                 & (if Ground_Control.Via_Shown /= "" then "   (via " & Ground_Control.Via_Shown & ")" else "");
+            elsif Phase in Landed | Crashed then
                return "";
             elsif Dest_Wx_Valid and then Phase in Enroute .. Final then
                declare
@@ -1619,7 +1784,7 @@ package body Atc_Flight is
             end if;
             return " ";
          when 5 =>
-            if Phase in Landed | Crashed then
+            if Phase = Crashed or else (Phase = Landed and then Length (Pending_RB) = 0) then
                return "";
             elsif Length (Pending_RB) > 0 then
                return "Enter: read back  (""" & To_String (Pending_RB) & """)";
@@ -1638,6 +1803,7 @@ package body Atc_Flight is
             return "";
       end case;
    end Status;
+   function Taxiing_Out return Boolean is (Active and then Phase = Taxi_Out);
    function Route_Name return String is
      (if Active then To_String (Dep.Ident) & "-" & To_String (Dest.Ident) else "");
    function Final_Score return Integer is (if Active and then Phase = Landed then Score else -1);
@@ -1650,6 +1816,6 @@ package body Atc_Flight is
    end Map_Pos;
    function Map_Ident (K : Positive) return String is (To_String (Pts (K).Ident));
    function Map_Target return Natural is
-     (if Active and then Phase in Ground .. Final and then Target <= N_Pts then Target else 0);
+     (if Active and then Phase in Taxi_Out .. Final and then Target <= N_Pts then Target else 0);
 
 end Atc_Flight;

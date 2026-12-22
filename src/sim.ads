@@ -106,6 +106,9 @@ package Sim is
    --  Part: 0 the clock as it is, 1 day, 2 sunset, 3 night (the nearest one at From)
    function Start_Flight (From, To, Aircraft_Id : String; Wx : Natural := 0; Part : Natural := 0) return String;
 
+   --  flights with ATC start on the apron (where the map has taxiways), not on the runway
+   Taxi_Flights : Boolean := True;
+
    Landing_Light : Boolean := True;       --  Ctrl+L
    procedure Toggle_Landing_Light;
 

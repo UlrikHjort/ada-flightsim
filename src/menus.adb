@@ -1050,6 +1050,14 @@ package body Menus is
             else ""));
    end Fl_Update;
 
+   procedure M_Taxi (I : access Gtk_Menu_Item_Record'Class) is
+      pragma Unreferenced (I);
+   begin
+      Sim.Taxi_Flights := not Sim.Taxi_Flights;
+      Sim.Flash (if Sim.Taxi_Flights then "Flights with ATC start on the apron: taxi with the ground controller"
+                 else "Flights with ATC start on the runway");
+   end M_Taxi;
+
    procedure M_Plan_Flight (I : access Gtk_Menu_Item_Record'Class) is
       pragma Unreferenced (I);
       use Ada.Directories;
@@ -1060,6 +1068,7 @@ package body Menus is
       N : Natural := 0;
       Search : Search_Type;
       Ent    : Directory_Entry_Type;
+      Taxi   : Gtk_Check_Button;
       pragma Unreferenced (W);
    begin
       Gtk_New (G);
@@ -1112,16 +1121,20 @@ package body Menus is
       Fl_Part.Append_Text ("Night");
       Fl_Part.Set_Active (0);
       G.Attach (Fl_Part, 1, 4, 3, 1);
+      Gtk_New (Taxi, "Start on the apron and taxi to the runway with the ground controller");
+      Taxi.Set_Active (Sim.Taxi_Flights);
+      G.Attach (Taxi, 1, 5, 3, 1);
       G.Attach (Label ("<small>The controller gives the clearance, the climb, the route over VORs, the descent"
                        & ASCII.LF & "and radar vectors to the ILS (Enter in a field shows the airport); F4 repeats a call. With the autopilot on (A, Y),"
                        & ASCII.LF & "D lets it fly the route, the altitudes and the speeds.</small>", True),
-                0, 5, 4, 1);
+                0, 6, 4, 1);
       Fl_Update (Fl_From);
       W := D.Add_Button ("Cancel", Gtk_Response_Cancel);
       W := D.Add_Button ("Fly", Gtk_Response_OK);
       D.Set_Default_Response (Gtk_Response_OK);
       R := Run_Paused (D);
       if R = Gtk_Response_OK and then Fl_Air.Get_Active >= 0 then
+         Sim.Taxi_Flights := Taxi.Get_Active;
          declare
             Err : constant String := Sim.Start_Flight
               (Ada.Characters.Handling.To_Upper (Trim (Fl_From.Get_Text, Ada.Strings.Both)),
@@ -1582,6 +1595,7 @@ package body Menus is
          end;
       end loop;
       Item (M, "_Plan a flight with ATC...", M_Plan_Flight'Access);
+      Item (M, "Flights with ATC: start on the _apron or on the runway", M_Taxi'Access);
       Item (M, "Landing _challenge...", M_Landing'Access);
       Separator (M);
       Item (M, "_End mission", M_End_Mission'Access);

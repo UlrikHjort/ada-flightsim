@@ -553,7 +553,10 @@ package body Aircraft is
                      N     : constant Real := Real'Max (K.K * Pen + K.C * V_P.Z, 0.0);
                      Fwd_B : constant Vec3 := R * (1.0, 0.0, 0.0);
                      Steer : constant Real :=
-                       (if K.Steer and Wheel then C.Rudder * 12.0 * Deg * Clamp (1.0 - S.TAS / 40.0, 0.2, 1.0)
+                       (if K.Steer and Wheel then C.Rudder * Real'Max
+                           (12.0 * Deg * Clamp (1.0 - S.TAS / 40.0, 0.2, 1.0),
+                            --  slow, as with the tiller: up to 60 degrees, but at most 1.5 m/s2 sideways
+                            Real'Min (60.0 * Deg, Arctan (1.5 * Real'Max (K.P.X, 1.0) / Real'Max (S.TAS ** 2, 1.0))))
                         else 0.0);
                      Hdg   : constant Real := Atan2 (Fwd_B.Y, Fwd_B.X) + Steer;
                      Fw    : constant Vec3 := (Cos (Hdg), Sin (Hdg), 0.0);
